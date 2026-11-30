@@ -1,0 +1,31 @@
+CRITICAL REQUIREMENT
+
+Mobile UI must not be a responsive version of Desktop UI.
+
+Do not resize, wrap, rearrange or stack desktop elements.
+
+For mobile screens (<768px) create a completely different HUD layout and React component hierarchy.
+
+Desktop and mobile interfaces may share data sources but must not share visual structure.
+
+Implement separate React components:
+
+DesktopHUD.tsx
+MobileHUD.tsx
+
+Detection:
+
+const isMobile = useMediaQuery('(max-width: 768px)');
+
+return isMobile
+  ? <MobileHUD />
+  : <DesktopHUD />;
+
+Do not use the same JSX structure for desktop and mobile.
+
+Mobile requirements:
+
+- Assume thumbs cover 20-25% of the screen.
+- Critical information must never be located behind the left joystick area.
+- Critical information must never be located behind the right action-button area.
+- Keep the center 40% of the screen unobstructed.

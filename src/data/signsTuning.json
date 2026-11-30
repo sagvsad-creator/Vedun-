@@ -1,0 +1,70 @@
+{
+  "svarog": {
+    "cost": 28,
+    "cooldown": 2.4,
+    "range": 5.4,
+    "arcCos": 0.42,
+    "damage": 24,
+    "burnDps": 8,
+    "burnDuration": 4.0
+  },
+  "veles": {
+    "cost": 26,
+    "cooldown": 2.8,
+    "radius": 5.2,
+    "damage": 14,
+    "knockback": 10.5,
+    "staggerDuration": 1.35
+  },
+  "makosh": {
+    "cost": 32,
+    "cooldown": 6.0,
+    "duration": 9.0,
+    "shieldHp": 45,
+    "shatterRadius": 4.2,
+    "shatterDamage": 18
+  },
+  "mara": {
+    "cost": 30,
+    "cooldown": 4.5,
+    "radius": 4.2,
+    "duration": 7.5,
+    "slowFactor": 0.42,
+    "tickDamage": 6
+  },
+  "abilities": {
+    "whirlwind": {
+      "cost": 24,
+      "cooldown": 6.5,
+      "duration": 0.48,
+      "radius": 3.55,
+      "baseDamage": 28
+    },
+    "lunge": {
+      "cost": 20,
+      "cooldown": 5.5,
+      "duration": 0.34,
+      "dashDist": 3.6,
+      "reach": 3.1,
+      "baseDamage": 32
+    },
+    "perun": {
+      "cost": 30,
+      "cooldown": 8.0,
+      "duration": 0.42,
+      "range": 11.0,
+      "chainRadius": 4.8,
+      "damage": 34,
+      "maxTargets": 3
+    },
+    "nav_ritual": {
+      "cost": 32,
+      "cooldown": 11.0,
+      "duration": 0.46,
+      "radius": 4.6,
+      "damage": 24,
+      "healRatio": 0.4,
+      "navPurge": 15
+    }
+  }
+}
