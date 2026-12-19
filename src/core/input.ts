@@ -12,6 +12,7 @@ export class InputHub {
   private rebindListener: ((code: string) => void) | null = null;
   private gameplayMouseEnabled = true;
   private modalSuspended = false;
+  private wheelHandledByOrbitControls = false;
   private inputMode: 'touch' | 'keyboard' | 'gamepad' = 'keyboard';
 
   // Virtual touch & gamepad controls state (-1..1 axes)
@@ -33,45 +34,86 @@ export class InputHub {
   private lmbOrbiting = false;
 
   private rmbDown = false;
-  private rmbStartX = 0;
-  private rmbStartY = 0;
   private rmbLastX = 0;
   private rmbLastY = 0;
-  private rmbDragDist = 0;
-  private rmbDownTime = 0;
+  private mmbDown = false;
+  private mmbStartX = 0;
+  private mmbStartY = 0;
+  private mmbLastX = 0;
+  private mmbLastY = 0;
+  private mmbDragDist = 0;
+  private mmbDownTime = 0;
+  private mmbPanning = false;
+  private shiftLmbPanning = false;
   private orbitDeltaX = 0;
   private orbitDeltaY = 0;
+  private panDeltaX = 0;
+  private panDeltaY = 0;
   private wheelDelta = 0;
   private targetLockPressed = false;
+  private pointerClientX = 0;
+  private pointerClientY = 0;
+  private hasPointerPos = false;
+  private dualChordUsed = false;
+  private readonly _stickScratch = { x: 0, y: 0 };
+
+  private hadWindowFocus =
+    typeof document !== 'undefined' && typeof document.hasFocus === 'function' ? document.hasFocus() : true;
 
   private readonly onKeyDownBound: (e: KeyboardEvent) => void;
   private readonly onKeyUpBound: (e: KeyboardEvent) => void;
-  private readonly onMouseDownBound: (e: MouseEvent) => void;
-  private readonly onMouseMoveBound: (e: MouseEvent) => void;
-  private readonly onMouseUpBound: (e: MouseEvent) => void;
+  private readonly onPointerDownBound: (e: PointerEvent) => void;
+  private readonly onPointerMoveBound: (e: PointerEvent) => void;
+  private readonly onPointerUpBound: (e: PointerEvent) => void;
+  private readonly onChordMouseDownBound: (e: MouseEvent) => void;
+  private readonly onChordMouseUpBound: (e: MouseEvent) => void;
   private readonly onWheelBound: (e: WheelEvent) => void;
   private readonly onContextMenuBound: (e: MouseEvent) => void;
   private readonly onBlurBound: () => void;
   private readonly onVisibilityBound: () => void;
+  private readonly onMouseOutBound: (e: MouseEvent) => void;
 
   constructor(private readonly bufferWindow = 0.14) {
     this.rebuildLookup();
     this.onKeyDownBound = (e) => this.handleKeyDown(e);
     this.onKeyUpBound = (e) => this.handleKeyUp(e);
-    this.onMouseDownBound = (e) => this.handleMouseDown(e);
-    this.onMouseMoveBound = (e) => this.handleMouseMove(e);
-    this.onMouseUpBound = (e) => this.handleMouseUp(e);
+    this.onPointerDownBound = (e) => this.handlePointerDown(e);
+    this.onPointerMoveBound = (e) => this.handlePointerMove(e);
+    this.onPointerUpBound = (e) => this.handlePointerUp(e);
+    this.onChordMouseDownBound = (e) => this.handleChordMouseDown(e);
+    this.onChordMouseUpBound = (e) => this.handleChordMouseUp(e);
     this.onWheelBound = (e) => this.handleWheel(e);
     this.onContextMenuBound = (e) => {
       if (this.gameplayMouseEnabled && !this.modalSuspended) {
         const t = e.target as HTMLElement | null;
         const inField = t instanceof HTMLInputElement || t instanceof HTMLTextAreaElement || t instanceof HTMLSelectElement;
-        if (!inField) e.preventDefault();
+        if (!inField) {
+          e.preventDefault();
+          return;
+        }
       }
+      this.lmbDown = false;
+      this.lmbOrbiting = false;
+      this.rmbDown = false;
+      this.mmbDown = false;
+      this.mmbPanning = false;
+      this.shiftLmbPanning = false;
+      this.dualChordUsed = false;
     };
     this.onBlurBound = () => this.clear();
     this.onVisibilityBound = () => {
       if (document.visibilityState !== 'visible') this.clear();
+    };
+    this.onMouseOutBound = (e: MouseEvent) => {
+      if (!e.relatedTarget) {
+        this.lmbDown = false;
+        this.lmbOrbiting = false;
+        this.rmbDown = false;
+        this.mmbDown = false;
+        this.mmbPanning = false;
+        this.shiftLmbPanning = false;
+        this.dualChordUsed = false;
+      }
     };
   }
 
@@ -85,6 +127,10 @@ export class InputHub {
     this.canvasEl = el;
   }
 
+  setWheelHandledByControls(handled: boolean): void {
+    this.wheelHandledByOrbitControls = handled;
+  }
+
   setInputMode(mode: 'touch' | 'keyboard' | 'gamepad'): void {
     if (this.inputMode === mode) return;
     this.inputMode = mode;
@@ -96,6 +142,9 @@ export class InputHub {
     this.lmbDown = false;
     this.lmbOrbiting = false;
     this.rmbDown = false;
+    this.mmbDown = false;
+    this.mmbPanning = false;
+    this.shiftLmbPanning = false;
   }
 
   getInputMode(): 'touch' | 'keyboard' | 'gamepad' {
@@ -108,6 +157,9 @@ export class InputHub {
       this.lmbDown = false;
       this.lmbOrbiting = false;
       this.rmbDown = false;
+      this.mmbDown = false;
+      this.mmbPanning = false;
+      this.shiftLmbPanning = false;
     }
   }
 
@@ -150,31 +202,41 @@ export class InputHub {
 
   attach(target: Window = window): void {
     target.addEventListener('keydown', this.onKeyDownBound);
-    target.addEventListener('keyup', this.onKeyUpBound);
-    target.addEventListener('mousedown', this.onMouseDownBound);
-    target.addEventListener('mousemove', this.onMouseMoveBound);
-    target.addEventListener('mouseup', this.onMouseUpBound);
+    target.addEventListener('keyup', this.onKeyUpBound, true);
+    target.addEventListener('pointerdown', this.onPointerDownBound);
+    target.addEventListener('pointermove', this.onPointerMoveBound);
+    target.addEventListener('pointerup', this.onPointerUpBound, true);
+    target.addEventListener('mousedown', this.onChordMouseDownBound);
+    target.addEventListener('mouseup', this.onChordMouseUpBound, true);
     target.addEventListener('wheel', this.onWheelBound, { passive: false });
     target.addEventListener('contextmenu', this.onContextMenuBound);
     target.addEventListener('blur', this.onBlurBound);
-    target.addEventListener('pointercancel', this.onBlurBound);
+    target.addEventListener('pagehide', this.onBlurBound);
+    target.addEventListener('mouseout', this.onMouseOutBound);
+    target.addEventListener('pointercancel', this.onBlurBound, true);
     if (typeof document !== 'undefined') {
       document.addEventListener('visibilitychange', this.onVisibilityBound);
+      document.addEventListener('mouseleave', this.onBlurBound);
     }
   }
 
   detach(target: Window = window): void {
     target.removeEventListener('keydown', this.onKeyDownBound);
-    target.removeEventListener('keyup', this.onKeyUpBound);
-    target.removeEventListener('mousedown', this.onMouseDownBound);
-    target.removeEventListener('mousemove', this.onMouseMoveBound);
-    target.removeEventListener('mouseup', this.onMouseUpBound);
+    target.removeEventListener('keyup', this.onKeyUpBound, true);
+    target.removeEventListener('pointerdown', this.onPointerDownBound);
+    target.removeEventListener('pointermove', this.onPointerMoveBound);
+    target.removeEventListener('pointerup', this.onPointerUpBound, true);
+    target.removeEventListener('mousedown', this.onChordMouseDownBound);
+    target.removeEventListener('mouseup', this.onChordMouseUpBound, true);
     target.removeEventListener('wheel', this.onWheelBound);
     target.removeEventListener('contextmenu', this.onContextMenuBound);
     target.removeEventListener('blur', this.onBlurBound);
-    target.removeEventListener('pointercancel', this.onBlurBound);
+    target.removeEventListener('pagehide', this.onBlurBound);
+    target.removeEventListener('mouseout', this.onMouseOutBound);
+    target.removeEventListener('pointercancel', this.onBlurBound, true);
     if (typeof document !== 'undefined') {
       document.removeEventListener('visibilitychange', this.onVisibilityBound);
+      document.removeEventListener('mouseleave', this.onBlurBound);
     }
   }
 
@@ -189,9 +251,15 @@ export class InputHub {
     this.lmbDragDist = 0;
     this.lmbOrbiting = false;
     this.rmbDown = false;
-    this.rmbDragDist = 0;
+    this.mmbDown = false;
+    this.mmbDragDist = 0;
+    this.mmbPanning = false;
+    this.shiftLmbPanning = false;
+    this.dualChordUsed = false;
     this.orbitDeltaX = 0;
     this.orbitDeltaY = 0;
+    this.panDeltaX = 0;
+    this.panDeltaY = 0;
     this.wheelDelta = 0;
     this.targetLockPressed = false;
   }
@@ -201,11 +269,15 @@ export class InputHub {
     this.virtualY = Math.max(-1, Math.min(1, y));
   }
 
-  getVirtualStick(): { x: number; y: number } {
-    if (Math.hypot(this.gamepadX, this.gamepadY) > 0.15) {
-      return { x: this.gamepadX, y: this.gamepadY };
+  getVirtualStick(out: { x: number; y: number } = this._stickScratch): { x: number; y: number } {
+    if (this.gamepadX * this.gamepadX + this.gamepadY * this.gamepadY > 0.0225) {
+      out.x = this.gamepadX;
+      out.y = this.gamepadY;
+      return out;
     }
-    return { x: this.virtualX, y: this.virtualY };
+    out.x = this.virtualX;
+    out.y = this.virtualY;
+    return out;
   }
 
   pollGamepad(dt: number): void {
@@ -257,6 +329,7 @@ export class InputHub {
       [5, 'sense'], // RB
       [6, 'ability_whirl'], // LT
       [7, 'cast_sign'], // RT
+      [8, 'notebook'], // Select / View -> Tale Notebook
       [9, 'pause'], // Start
       [12, 'sign_1'], // D-Pad Up
       [13, 'sign_3'], // D-Pad Down
@@ -283,12 +356,29 @@ export class InputHub {
     this.orbitDeltaY += dy;
   }
 
+  addPanDelta(dx: number, dy: number): void {
+    this.panDeltaX += dx;
+    this.panDeltaY += dy;
+  }
+
   consumeOrbitDelta(): { dx: number; dy: number } {
     const dx = this.orbitDeltaX;
     const dy = this.orbitDeltaY;
     this.orbitDeltaX = 0;
     this.orbitDeltaY = 0;
     return { dx, dy };
+  }
+
+  consumePanDelta(): { dx: number; dy: number } {
+    const dx = this.panDeltaX;
+    const dy = this.panDeltaY;
+    this.panDeltaX = 0;
+    this.panDeltaY = 0;
+    return { dx, dy };
+  }
+
+  addWheelDelta(deltaY: number): void {
+    this.wheelDelta += deltaY;
   }
 
   consumeWheelDelta(): number {
@@ -303,16 +393,60 @@ export class InputHub {
     return true;
   }
 
+  isLeftMouseDown(): boolean {
+    return this.lmbDown && this.gameplayMouseEnabled && !this.modalSuspended;
+  }
+
+  isRightMouseDown(): boolean {
+    return this.rmbDown && this.gameplayMouseEnabled && !this.modalSuspended;
+  }
+
   isCameraSteering(): boolean {
-    return this.rmbDown && this.gameplayMouseEnabled;
+    return this.rmbDown && this.gameplayMouseEnabled && !this.modalSuspended;
   }
 
   isCameraFreeLook(): boolean {
-    return this.lmbDown && this.lmbOrbiting && !this.rmbDown && this.gameplayMouseEnabled;
+    return (
+      this.lmbDown &&
+      this.lmbOrbiting &&
+      !this.shiftLmbPanning &&
+      !this.rmbDown &&
+      this.gameplayMouseEnabled &&
+      !this.modalSuspended
+    );
+  }
+
+  isCameraPanning(): boolean {
+    return (this.mmbPanning || this.shiftLmbPanning) && this.gameplayMouseEnabled && !this.modalSuspended;
   }
 
   isDualMouseForward(): boolean {
-    return this.lmbDown && this.rmbDown && this.gameplayMouseEnabled && !this.modalSuspended;
+    return this.lmbDown && this.rmbDown && !this.shiftLmbPanning && this.gameplayMouseEnabled && !this.modalSuspended;
+  }
+
+  getPointerNdc(out: { x: number; y: number }): boolean {
+    if (!this.hasPointerPos || !this.canvasEl) return false;
+    const rect = this.canvasEl.getBoundingClientRect();
+    if (rect.width < 1 || rect.height < 1) return false;
+    out.x = ((this.pointerClientX - rect.left) / rect.width) * 2 - 1;
+    out.y = -((this.pointerClientY - rect.top) / rect.height) * 2 + 1;
+    return true;
+  }
+
+  setInputState(keys: Partial<Record<InputAction, boolean>>): void {
+    for (const [action, pressed] of Object.entries(keys) as [InputAction, boolean | undefined][]) {
+      if (pressed === undefined) continue;
+      if (pressed) {
+        if (!this.heldActions.has(action)) {
+          this.justPressedBuffer.set(action, this.bufferWindow);
+        }
+        this.heldActions.add(action);
+        this.virtualHeld.add(action);
+      } else {
+        this.heldActions.delete(action);
+        this.virtualHeld.delete(action);
+      }
+    }
   }
 
   triggerVirtualAction(action: InputAction, pressed: boolean): void {
@@ -329,6 +463,13 @@ export class InputHub {
   }
 
   tick(dt: number): void {
+    if (typeof document !== 'undefined' && typeof document.hasFocus === 'function') {
+      const focused = document.hasFocus();
+      if (this.hadWindowFocus && !focused) {
+        this.clear();
+      }
+      this.hadWindowFocus = focused;
+    }
     for (const [action, remaining] of this.justPressedBuffer.entries()) {
       const next = remaining - dt;
       if (next <= 0) {
@@ -399,7 +540,7 @@ export class InputHub {
       ц: 'KeyW', ы: 'KeyS', ф: 'KeyA', в: 'KeyD',
       у: 'KeyE', й: 'KeyQ', а: 'KeyF', к: 'KeyR',
       ч: 'KeyX', м: 'KeyV', с: 'KeyC', и: 'KeyB',
-      е: 'KeyT', з: 'KeyP', о: 'KeyJ',
+      е: 'KeyT', н: 'KeyY', т: 'KeyN', з: 'KeyP', о: 'KeyJ',
     };
     const lower = e.key.toLowerCase();
     if (ruMap[lower]) return ruMap[lower];
@@ -426,6 +567,11 @@ export class InputHub {
       return;
     }
 
+    if (e.metaKey) {
+      this.clear();
+      return;
+    }
+
     if (code === 'Tab' && this.gameplayMouseEnabled) {
       e.preventDefault();
       if (!e.repeat) {
@@ -448,10 +594,15 @@ export class InputHub {
   }
 
   private handleKeyUp(e: KeyboardEvent): void {
-    this.releaseCode(this.resolveEventCode(e));
+    const resolved = this.resolveEventCode(e);
+    this.releaseCode(resolved);
+    if (e.code && e.code !== 'Unidentified' && e.code !== resolved) {
+      this.releaseCode(e.code);
+    }
   }
 
-  private handleMouseDown(e: MouseEvent): void {
+  private handlePointerDown(e: PointerEvent): void {
+    if (e.pointerType === 'touch') return;
     const code = `Mouse${e.button}`;
     if (this.rebindListener) {
       e.preventDefault();
@@ -468,6 +619,10 @@ export class InputHub {
     if (this.modalSuspended || !this.gameplayMouseEnabled || this.inputMode === 'touch') return;
     if (!this.isCanvasEvent(e.target)) return;
 
+    this.pointerClientX = e.clientX;
+    this.pointerClientY = e.clientY;
+    this.hasPointerPos = true;
+
     if (typeof document !== 'undefined' && document.activeElement instanceof HTMLElement && document.activeElement !== document.body) {
       document.activeElement.blur();
     }
@@ -481,44 +636,138 @@ export class InputHub {
       this.lmbDragDist = 0;
       this.lmbDownTime = performance.now();
       this.lmbOrbiting = false;
+      this.shiftLmbPanning = Boolean(e.shiftKey) && !this.rmbDown;
+      this.dualChordUsed = this.rmbDown;
       return;
     }
 
     if (e.button === 2) {
       e.preventDefault();
       this.rmbDown = true;
-      this.rmbStartX = e.clientX;
-      this.rmbStartY = e.clientY;
       this.rmbLastX = e.clientX;
       this.rmbLastY = e.clientY;
-      this.rmbDragDist = 0;
-      this.rmbDownTime = performance.now();
+      this.shiftLmbPanning = false;
+      if (this.lmbDown) this.dualChordUsed = true;
       return;
     }
 
     if (e.button === 1) {
       e.preventDefault();
+      this.mmbDown = true;
+      this.mmbStartX = e.clientX;
+      this.mmbStartY = e.clientY;
+      this.mmbLastX = e.clientX;
+      this.mmbLastY = e.clientY;
+      this.mmbDragDist = 0;
+      this.mmbDownTime = performance.now();
+      this.mmbPanning = false;
+      return;
     }
     this.activateCode(code);
   }
 
-  private handleMouseMove(e: MouseEvent): void {
-    if (!this.gameplayMouseEnabled || this.inputMode === 'touch' || (!this.rmbDown && !this.lmbDown)) return;
+  /**
+   * W3C PointerEvents only emit pointerdown for the first pressed button on a mouse;
+   * subsequent simultaneous buttons (LMB+RMB chord) arrive as mousedown/mouseup with updated e.buttons.
+   */
+  private handleChordMouseDown(e: MouseEvent): void {
+    if (this.modalSuspended || !this.gameplayMouseEnabled || this.inputMode === 'touch') return;
+    if (!this.isCanvasEvent(e.target)) return;
+    this.pointerClientX = e.clientX;
+    this.pointerClientY = e.clientY;
+    this.hasPointerPos = true;
 
-    if (this.rmbDown && typeof e.buttons === 'number' && (e.buttons & 2) === 0) {
-      this.rmbDown = false;
+    if (e.button === 2 && this.lmbDown && !this.rmbDown) {
+      e.preventDefault();
+      this.rmbDown = true;
+      this.rmbLastX = e.clientX;
+      this.rmbLastY = e.clientY;
+      this.shiftLmbPanning = false;
+      this.dualChordUsed = true;
+    } else if (e.button === 0 && this.rmbDown && !this.lmbDown) {
+      this.lmbDown = true;
+      this.lmbStartX = e.clientX;
+      this.lmbStartY = e.clientY;
+      this.lmbLastX = e.clientX;
+      this.lmbLastY = e.clientY;
+      this.lmbDragDist = 0;
+      this.lmbDownTime = performance.now();
+      this.lmbOrbiting = false;
+      this.shiftLmbPanning = false;
+      this.dualChordUsed = true;
     }
-    if (this.lmbDown && typeof e.buttons === 'number' && (e.buttons & 1) === 0) {
+  }
+
+  private handleChordMouseUp(e: MouseEvent): void {
+    if (this.inputMode === 'touch') return;
+    if (e.button === 2 && this.rmbDown && (e.buttons & 1) !== 0) {
+      this.rmbDown = false;
+    } else if (e.button === 0 && this.lmbDown && (e.buttons & 2) !== 0) {
       this.lmbDown = false;
       this.lmbOrbiting = false;
+      this.shiftLmbPanning = false;
     }
+  }
+
+  private handlePointerMove(e: PointerEvent): void {
+    if (e.pointerType === 'touch') return;
+    if (this.isCanvasEvent(e.target) || this.lmbDown || this.rmbDown || this.mmbDown) {
+      this.pointerClientX = e.clientX;
+      this.pointerClientY = e.clientY;
+      this.hasPointerPos = true;
+    }
+    if (!this.gameplayMouseEnabled || this.inputMode === 'touch') return;
+
+    if (typeof e.buttons === 'number') {
+      if ((e.buttons & 2) !== 0 && !this.rmbDown && this.lmbDown) {
+        this.rmbDown = true;
+        this.rmbLastX = e.clientX;
+        this.rmbLastY = e.clientY;
+        this.shiftLmbPanning = false;
+        this.dualChordUsed = true;
+      } else if ((e.buttons & 1) !== 0 && !this.lmbDown && this.rmbDown) {
+        this.lmbDown = true;
+        this.lmbStartX = e.clientX;
+        this.lmbStartY = e.clientY;
+        this.lmbLastX = e.clientX;
+        this.lmbLastY = e.clientY;
+        this.dualChordUsed = true;
+      }
+      if (this.rmbDown && (e.buttons & 2) === 0) {
+        this.rmbDown = false;
+      }
+      if (this.lmbDown && (e.buttons & 1) === 0) {
+        this.lmbDown = false;
+        this.lmbOrbiting = false;
+        this.shiftLmbPanning = false;
+      }
+      if (this.mmbDown && (e.buttons & 4) === 0) {
+        this.mmbDown = false;
+        this.mmbPanning = false;
+      }
+    }
+
+    if (this.mmbDown) {
+      const dx = e.clientX - this.mmbLastX;
+      const dy = e.clientY - this.mmbLastY;
+      this.mmbLastX = e.clientX;
+      this.mmbLastY = e.clientY;
+      this.mmbDragDist += Math.hypot(dx, dy);
+      if (this.mmbDragDist >= 4) {
+        this.mmbPanning = true;
+        this.panDeltaX += dx;
+        this.panDeltaY += dy;
+      }
+      return;
+    }
+
+    if (!this.rmbDown && !this.lmbDown) return;
 
     if (this.rmbDown) {
       const dx = e.clientX - this.rmbLastX;
       const dy = e.clientY - this.rmbLastY;
       this.rmbLastX = e.clientX;
       this.rmbLastY = e.clientY;
-      this.rmbDragDist += Math.hypot(dx, dy);
       this.orbitDeltaX += dx;
       this.orbitDeltaY += dy;
       if (this.lmbDown) {
@@ -534,24 +783,37 @@ export class InputHub {
       this.lmbLastX = e.clientX;
       this.lmbLastY = e.clientY;
       this.lmbDragDist += Math.hypot(dx, dy);
-      if (this.lmbDragDist >= 5) {
-        this.lmbOrbiting = true;
-        this.orbitDeltaX += dx;
-        this.orbitDeltaY += dy;
+      if (e.shiftKey) {
+        this.shiftLmbPanning = true;
+      }
+      if (this.lmbDragDist >= 4) {
+        if (this.shiftLmbPanning) {
+          this.panDeltaX += dx;
+          this.panDeltaY += dy;
+        } else {
+          this.lmbOrbiting = true;
+          this.orbitDeltaX += dx;
+          this.orbitDeltaY += dy;
+        }
       }
     }
   }
 
-  private handleMouseUp(e: MouseEvent): void {
-    if (this.inputMode === 'touch') return;
+  private handlePointerUp(e: PointerEvent): void {
+    if (e.pointerType === 'touch' || this.inputMode === 'touch') return;
     if (e.button === 0 && this.lmbDown) {
       const wasTap =
+        !this.dualChordUsed &&
+        !this.rmbDown &&
         !this.lmbOrbiting &&
-        this.lmbDragDist < 5 &&
+        !this.shiftLmbPanning &&
+        this.lmbDragDist < 4 &&
         performance.now() - this.lmbDownTime < 230 &&
-        Math.hypot(e.clientX - this.lmbStartX, e.clientY - this.lmbStartY) < 5;
+        Math.hypot(e.clientX - this.lmbStartX, e.clientY - this.lmbStartY) < 4;
       this.lmbDown = false;
       this.lmbOrbiting = false;
+      this.shiftLmbPanning = false;
+      if (!this.rmbDown) this.dualChordUsed = false;
       if (wasTap && this.gameplayMouseEnabled) {
         const actions = this.codeLookup.get('Mouse0');
         if (actions) {
@@ -564,14 +826,22 @@ export class InputHub {
     }
 
     if (e.button === 2 && this.rmbDown) {
-      const wasTap =
-        this.rmbDragDist < 4 &&
-        performance.now() - this.rmbDownTime < 170 &&
-        Math.hypot(e.clientX - this.rmbStartX, e.clientY - this.rmbStartY) < 4;
+      // RMB strictly handles camera orbit & hero facing — never jump or forward motion
       this.rmbDown = false;
+      if (!this.lmbDown) this.dualChordUsed = false;
+      return;
+    }
+
+    if (e.button === 1 && this.mmbDown) {
+      const wasTap =
+        !this.mmbPanning &&
+        this.mmbDragDist < 4 &&
+        performance.now() - this.mmbDownTime < 230 &&
+        Math.hypot(e.clientX - this.mmbStartX, e.clientY - this.mmbStartY) < 4;
+      this.mmbDown = false;
+      this.mmbPanning = false;
       if (wasTap && this.gameplayMouseEnabled) {
-        // Quick crisp RMB tap triggers jump/bound Mouse2 action; slight camera nudges orbit smoothly without hopping
-        const actions = this.codeLookup.get('Mouse2');
+        const actions = this.codeLookup.get('Mouse1');
         if (actions) {
           for (const action of actions) {
             this.justPressedBuffer.set(action, this.bufferWindow);
@@ -587,6 +857,8 @@ export class InputHub {
     if (!this.gameplayMouseEnabled) return;
     if (!this.isCanvasEvent(e.target)) return;
     e.preventDefault();
-    this.wheelDelta += e.deltaY;
+    if (!this.wheelHandledByOrbitControls) {
+      this.wheelDelta += e.deltaY;
+    }
   }
 }

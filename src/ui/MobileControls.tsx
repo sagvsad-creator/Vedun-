@@ -1,5 +1,5 @@
 import { ChevronLeft, ChevronRight, Eye, Flame, Sword } from 'lucide-react';
-import { useRef, useState } from 'react';
+import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import type { AbilityId, SignId } from '../core/events';
 import type { TranslationMap } from '../core/i18n';
 import type { InputHub } from '../core/input';
@@ -49,7 +49,7 @@ const SIGN_RADIALS: { id: SignId; label: string; angleDeg: number; color: string
   },
 ];
 
-export function MobileControls({
+export const MobileControls = memo(function MobileControls({
   input,
   hud,
   t,
@@ -65,8 +65,8 @@ export function MobileControls({
   const [knobOffset, setKnobOffset] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
   const [stickActive, setStickActive] = useState(false);
   const activePointerId = useRef<number | null>(null);
-  const orbitPointerId = useRef<number | null>(null);
-  const lastOrbitPos = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
+  const cameraPointers = useRef<Map<number, { x: number; y: number }>>(new Map());
+  const prevPinch = useRef<{ dist: number; midX: number; midY: number } | null>(null);
 
   const [wheelOpen, setWheelOpen] = useState(false);
   const [drawerOpen, setDrawerOpen] = useState(false);
@@ -96,6 +96,20 @@ export function MobileControls({
     input.setVirtualStick(0, 0);
   };
 
+  useEffect(() => {
+    const ptrs = cameraPointers.current;
+    return () => {
+      ptrs.clear();
+      prevPinch.current = null;
+      input.setVirtualStick(0, 0);
+      input.triggerVirtualAction('sense', false);
+      input.triggerVirtualAction('jump', false);
+      input.triggerVirtualAction('dash', false);
+      input.triggerVirtualAction('attack_light', false);
+      input.triggerVirtualAction('attack_heavy', false);
+    };
+  }, [input]);
+
   const toggleWheel = () => {
     const next = !wheelOpen;
     setWheelOpen(next);
@@ -105,67 +119,58 @@ export function MobileControls({
 
   const activeSignMeta = SIGN_RADIALS.find((s) => s.id === hud.selectedSign) ?? SIGN_RADIALS[0];
 
-  const outerAbilityRadials: {
-    id: 'cleave' | AbilityId;
-    testId: string;
-    label: string;
-    angleDeg: number;
-    cd: number;
-    tone: string;
-    path: string;
-  }[] = [
-    {
-      id: 'cleave',
-      testId: 'mobile-cleave',
-      label: t.ab_heavy,
-      angleDeg: 18,
-      cd: hud.heavyCooldown,
-      tone: 'border-[#c8a962] text-[#e6c785]',
-      path: 'M4 18C7 10 13 6 20 5C18 12 14 17 7 20M12 12L17 7',
-    },
-    {
-      id: 'whirlwind',
-      testId: 'ability-whirlwind',
-      label: t.ab_whirlwind,
-      angleDeg: 37,
-      cd: hud.abilityCooldowns.whirlwind,
-      tone: 'border-[#8fc7d4] text-[#9ce2ff]',
-      path: 'M12 4A8 8 0 1 1 5.5 16.5 M12 8A4 4 0 1 1 8.5 14',
-    },
-    {
-      id: 'lunge',
-      testId: 'ability-lunge',
-      label: t.ab_lunge,
-      angleDeg: 56,
-      cd: hud.abilityCooldowns.lunge,
-      tone: 'border-[#d99b3c] text-[#f2b44c]',
-      path: 'M4 12H19M14 7L19 12L14 17',
-    },
-    {
-      id: 'perun',
-      testId: 'ability-perun',
-      label: t.ab_perun,
-      angleDeg: 75,
-      cd: hud.abilityCooldowns.perun,
-      tone: 'border-[#75d2e3] text-[#9ce2ff]',
-      path: 'M13 3L6 13H12L11 21L18 11H12L13 3Z',
-    },
-    {
-      id: 'nav_ritual',
-      testId: 'ability-nav_ritual',
-      label: t.ab_nav_ritual,
-      angleDeg: 94,
-      cd: hud.abilityCooldowns.nav_ritual,
-      tone: 'border-[#c9343a] text-[#ef7277]',
-      path: 'M12 4C8 4 5 7 5 11C5 16 12 20 12 20C12 20 19 16 19 11C19 7 16 4 12 4Z M9 11L12 15L15 11',
-    },
-  ];
+  const outerAbilityMeta = useMemo(
+    () =>
+      [
+        {
+          id: 'cleave' as const,
+          testId: 'mobile-cleave',
+          label: t.ab_heavy,
+          angleDeg: 18,
+          tone: 'border-[#c8a962] text-[#e6c785]',
+          path: 'M4 18C7 10 13 6 20 5C18 12 14 17 7 20M12 12L17 7',
+        },
+        {
+          id: 'whirlwind' as const,
+          testId: 'ability-whirlwind',
+          label: t.ab_whirlwind,
+          angleDeg: 37,
+          tone: 'border-[#8fc7d4] text-[#9ce2ff]',
+          path: 'M12 4A8 8 0 1 1 5.5 16.5 M12 8A4 4 0 1 1 8.5 14',
+        },
+        {
+          id: 'lunge' as const,
+          testId: 'ability-lunge',
+          label: t.ab_lunge,
+          angleDeg: 56,
+          tone: 'border-[#d99b3c] text-[#f2b44c]',
+          path: 'M4 12H19M14 7L19 12L14 17',
+        },
+        {
+          id: 'perun' as const,
+          testId: 'ability-perun',
+          label: t.ab_perun,
+          angleDeg: 75,
+          tone: 'border-[#75d2e3] text-[#9ce2ff]',
+          path: 'M13 3L6 13H12L11 21L18 11H12L13 3Z',
+        },
+        {
+          id: 'nav_ritual' as const,
+          testId: 'ability-nav_ritual',
+          label: t.ab_nav_ritual,
+          angleDeg: 94,
+          tone: 'border-[#c9343a] text-[#ef7277]',
+          path: 'M12 4C8 4 5 7 5 11C5 16 12 20 12 20C12 20 19 16 19 11C19 7 16 4 12 4Z M9 11L12 15L15 11',
+        },
+      ] as const,
+    [t.ab_heavy, t.ab_whirlwind, t.ab_lunge, t.ab_perun, t.ab_nav_ritual],
+  );
 
   const lightCdPct = Math.min(100, (hud.lightCooldown / Math.max(0.1, hud.lightMaxCooldown)) * 100);
 
   return (
     <>
-      {/* Full-View Touch Camera Orbit Layer (unobstructed middle & upper viewport) */}
+      {/* Full-View Touch Camera Orbit / Pinch-Zoom / 2-Finger Pan Layer */}
       <div
         aria-hidden="true"
         style={{ touchAction: 'none' }}
@@ -173,21 +178,71 @@ export function MobileControls({
         onPointerDown={(e) => {
           if (wheelOpen) setWheelOpen(false);
           if (drawerOpen) setDrawerOpen(false);
-          orbitPointerId.current = e.pointerId;
-          lastOrbitPos.current = { x: e.clientX, y: e.clientY };
+          const ptrs = cameraPointers.current;
+          ptrs.set(e.pointerId, { x: e.clientX, y: e.clientY });
+          if (ptrs.size >= 2) {
+            const iter = ptrs.values();
+            const p1 = iter.next().value;
+            const p2 = iter.next().value;
+            if (p1 && p2) {
+              prevPinch.current = {
+                dist: Math.hypot(p2.x - p1.x, p2.y - p1.y),
+                midX: (p1.x + p2.x) * 0.5,
+                midY: (p1.y + p2.y) * 0.5,
+              };
+            }
+          } else {
+            prevPinch.current = null;
+          }
         }}
         onPointerMove={(e) => {
-          if (orbitPointerId.current !== e.pointerId) return;
-          const dx = e.clientX - lastOrbitPos.current.x;
-          const dy = e.clientY - lastOrbitPos.current.y;
-          lastOrbitPos.current = { x: e.clientX, y: e.clientY };
-          input.addOrbitDelta(dx * 1.35, dy * 1.35);
+          const ptrs = cameraPointers.current;
+          const prev = ptrs.get(e.pointerId);
+          if (!prev) return;
+          const dx = e.clientX - prev.x;
+          const dy = e.clientY - prev.y;
+          prev.x = e.clientX;
+          prev.y = e.clientY;
+          if (ptrs.size === 1) {
+            prevPinch.current = null;
+            input.addOrbitDelta(dx * 1.35, dy * 1.35);
+          } else if (ptrs.size >= 2) {
+            const iter = ptrs.values();
+            const p1 = iter.next().value;
+            const p2 = iter.next().value;
+            if (p1 && p2) {
+              const dist = Math.hypot(p2.x - p1.x, p2.y - p1.y);
+              const midX = (p1.x + p2.x) * 0.5;
+              const midY = (p1.y + p2.y) * 0.5;
+              if (prevPinch.current) {
+                const deltaDist = dist - prevPinch.current.dist;
+                if (Math.abs(deltaDist) > 0.2) {
+                  input.addWheelDelta(-deltaDist * 3.2);
+                }
+                const midDx = midX - prevPinch.current.midX;
+                const midDy = midY - prevPinch.current.midY;
+                if (midDx !== 0 || midDy !== 0) {
+                  input.addPanDelta(midDx, midDy);
+                }
+              }
+              prevPinch.current = { dist, midX, midY };
+            }
+          }
         }}
         onPointerUp={(e) => {
-          if (orbitPointerId.current === e.pointerId) orbitPointerId.current = null;
+          const ptrs = cameraPointers.current;
+          ptrs.delete(e.pointerId);
+          if (ptrs.size < 2) prevPinch.current = null;
         }}
-        onPointerCancel={() => {
-          orbitPointerId.current = null;
+        onPointerCancel={(e) => {
+          const ptrs = cameraPointers.current;
+          ptrs.delete(e.pointerId);
+          if (ptrs.size < 2) prevPinch.current = null;
+        }}
+        onLostPointerCapture={(e) => {
+          const ptrs = cameraPointers.current;
+          ptrs.delete(e.pointerId);
+          if (ptrs.size < 2) prevPinch.current = null;
         }}
       />
 
@@ -216,6 +271,7 @@ export function MobileControls({
             if (activePointerId.current === e.pointerId) resetStick();
           }}
           onPointerCancel={resetStick}
+          onLostPointerCapture={resetStick}
           style={{ touchAction: 'none' }}
           className={`pointer-events-auto relative flex h-28 w-28 items-center justify-center rounded-full border transition-opacity duration-200 sm:h-32 sm:w-32 ${
             stickActive
@@ -276,6 +332,8 @@ export function MobileControls({
                 tabIndex={-1}
                 onPointerDown={() => input.triggerVirtualAction('sense', true)}
                 onPointerUp={() => input.triggerVirtualAction('sense', false)}
+                onPointerCancel={() => input.triggerVirtualAction('sense', false)}
+                onPointerLeave={() => input.triggerVirtualAction('sense', false)}
                 title={t.btnSense}
                 className={`ui-jelly flex h-11 w-11 shrink-0 flex-col items-center justify-center rounded-full border ${
                   hasPrompt
@@ -317,6 +375,8 @@ export function MobileControls({
               tabIndex={-1}
               onPointerDown={() => input.triggerVirtualAction('jump', true)}
               onPointerUp={() => input.triggerVirtualAction('jump', false)}
+              onPointerCancel={() => input.triggerVirtualAction('jump', false)}
+              onPointerLeave={() => input.triggerVirtualAction('jump', false)}
               className="ui-jelly ui-world-surface text-shadow-world flex h-11 min-w-[48px] items-center justify-center rounded-full border border-[#8fc7d4]/55 px-2 text-[9px] font-bold tracking-wider text-[#b8e2ec]"
             >
               {t.btnJump}
@@ -326,6 +386,8 @@ export function MobileControls({
               tabIndex={-1}
               onPointerDown={() => input.triggerVirtualAction('dash', true)}
               onPointerUp={() => input.triggerVirtualAction('dash', false)}
+              onPointerCancel={() => input.triggerVirtualAction('dash', false)}
+              onPointerLeave={() => input.triggerVirtualAction('dash', false)}
               className="ui-jelly ui-world-surface text-shadow-world flex h-11 min-w-[48px] items-center justify-center rounded-full border border-[#dce6df]/45 px-2 text-[9px] font-bold tracking-wider text-[#dce6df]"
             >
               {t.btnDodge}
@@ -382,7 +444,8 @@ export function MobileControls({
                 })}
 
                 {/* Outer Arc: Heavy Cleave + 4 Combat Abilities/Spells */}
-                {outerAbilityRadials.map((ab) => {
+                {outerAbilityMeta.map((ab) => {
+                  const abCd = ab.id === 'cleave' ? hud.heavyCooldown : hud.abilityCooldowns[ab.id];
                   const rad = (ab.angleDeg * Math.PI) / 180;
                   const radius = 122;
                   const tx = Math.round(-Math.cos(rad) * radius);
@@ -409,13 +472,13 @@ export function MobileControls({
                       }}
                       className={`absolute top-0 left-0 flex h-11 w-11 flex-col items-center justify-center rounded-full border bg-[#0f1613]/92 shadow-[0_4px_16px_rgba(0,0,0,0.75)] transition-transform duration-250 ease-out active:scale-90 ${
                         wheelOpen ? 'pointer-events-auto' : 'pointer-events-none'
-                      } ${ab.cd > 0 ? 'border-[#5a4a38]/50 text-[#7f8b84]' : ab.tone}`}
+                      } ${abCd > 0 ? 'border-[#5a4a38]/50 text-[#7f8b84]' : ab.tone}`}
                     >
                       <svg viewBox="0 0 24 24" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
                         <path d={ab.path} />
                       </svg>
                       <span className="font-mono-code max-w-[38px] truncate text-[7px] font-bold leading-none">
-                        {ab.cd > 0 ? `${ab.cd.toFixed(1)}` : ab.label}
+                        {abCd > 0 ? `${abCd.toFixed(1)}` : ab.label}
                       </span>
                     </button>
                   );
@@ -452,6 +515,8 @@ export function MobileControls({
               data-testid="mobile-strike-btn"
               onPointerDown={() => input.triggerVirtualAction('attack_light', true)}
               onPointerUp={() => input.triggerVirtualAction('attack_light', false)}
+              onPointerCancel={() => input.triggerVirtualAction('attack_light', false)}
+              onPointerLeave={() => input.triggerVirtualAction('attack_light', false)}
               className="ui-jelly text-shadow-world relative flex h-15 w-15 flex-col items-center justify-center overflow-hidden rounded-full border border-[#8e7442]/80 bg-gradient-to-br from-[#8c1e24]/92 via-[#671419]/92 to-[#380b0e]/95 text-[#dce6df] shadow-[0_4px_18px_rgba(0,0,0,0.65)]"
             >
               {hud.lightCooldown > 0 && (
@@ -473,4 +538,4 @@ export function MobileControls({
       </div>
     </>
   );
-}
+});

@@ -1,5 +1,5 @@
-import { BookOpen, CloudSun, Droplets, Flame, Moon, Sun, Sword } from 'lucide-react';
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { BookMarked, BookOpen, CloudSun, Crosshair, Droplets, Flame, Moon, Sun, Sword } from 'lucide-react';
+import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { MusicCarouselState, MusicTrackMeta } from '../audio/musicCarousel';
 import type { AbilityId, SignId } from '../core/events';
 import type { TranslationMap } from '../core/i18n';
@@ -8,6 +8,49 @@ import { useAutoHide } from '../hooks/useAutoHide';
 import type { ActiveInputMode } from '../hooks/useInputMode';
 import type { SceneSnapshot } from '../view/helloScene';
 import { DesktopControls } from './DesktopControls';
+
+const STAMINA_ARC_PATHS: readonly string[] = Array.from({ length: 8 }, (_, idx) => {
+  const angleStart = (-135 + idx * 34) * (Math.PI / 180);
+  const angleEnd = (-135 + idx * 34 + 26) * (Math.PI / 180);
+  const r = 10;
+  const x1 = 14 + r * Math.cos(angleStart);
+  const y1 = 14 + r * Math.sin(angleStart);
+  const x2 = 14 + r * Math.cos(angleEnd);
+  const y2 = 14 + r * Math.sin(angleEnd);
+  return `M ${x1.toFixed(1)} ${y1.toFixed(1)} A ${r} ${r} 0 0 1 ${x2.toFixed(1)} ${y2.toFixed(1)}`;
+});
+
+const INTERACT_PROMPT_KEYS: Record<string, keyof TranslationMap> = {
+  herb: 'gatherPrompt',
+  shrine: 'shrinePrompt',
+  campfire: 'campfirePrompt',
+  brazier: 'brazierPrompt',
+  lore: 'lorePrompt',
+  leshy_parley: 'leshyParleyPrompt',
+  dam: 'damPrompt',
+  barrow_rune: 'barrowRunePrompt',
+  cursed_chest: 'cursedChestPrompt',
+  cursed_chest_sealed: 'cursedChestSealedPrompt',
+  barrow_relic: 'barrowRelicPrompt',
+  dough_clue: 'promptDoughClue',
+  inspect_doll: 'promptInspectDoll',
+  dobrynya_marker: 'promptDobrynyaMarker',
+  npc_doroga: 'promptNpcDoroga',
+  npc_wanderer: 'promptNpcWanderer',
+  npc_well_children: 'promptNpcChildren',
+  npc_kolobok: 'promptNpcKolobok',
+  npc_fox_law: 'promptNpcFoxLaw',
+  npc_yaga: 'promptNpcYaga',
+  npc_barrow_bottom: 'promptNpcBarrowBottom',
+  outer_rite_mill_sluice: 'promptOuterRiteMill',
+  outer_rite_sunken_bell: 'promptOuterRiteBell',
+  outer_rite_karachun_beacon: 'promptOuterRiteBeacon',
+};
+
+export function resolveInteractLabel(prompt: SceneSnapshot['nearbyPrompt'], t: TranslationMap): string {
+  const key = prompt ? INTERACT_PROMPT_KEYS[prompt] : undefined;
+  return key ? t[key] : t.talkPrompt;
+}
 
 export interface DesktopHUDProps {
   inputMode?: ActiveInputMode;
@@ -25,15 +68,17 @@ export interface DesktopHUDProps {
   onHeavyAttack: () => void;
   onToggleAlchemy: () => void;
   onToggleBestiary: () => void;
+  onToggleNotebook: () => void;
   onCycleTod: () => void;
   onPause: () => void;
   onInteract: () => void;
+  onResetCamera: () => void;
   onMusicPrev: () => void;
   onMusicToggle: () => void;
   onMusicNext: () => void;
 }
 
-export function DesktopHUD({
+export const DesktopHUD = memo(function DesktopHUD({
   inputMode = 'desktop',
   hud,
   settings,
@@ -49,9 +94,11 @@ export function DesktopHUD({
   onHeavyAttack,
   onToggleAlchemy,
   onToggleBestiary,
+  onToggleNotebook,
   onCycleTod,
   onPause,
   onInteract,
+  onResetCamera,
   onMusicPrev,
   onMusicToggle,
   onMusicNext,
@@ -105,35 +152,22 @@ export function DesktopHUD({
     return () => window.removeEventListener('keydown', onKey);
   }, [triggerSignPulse]);
 
-  const interactLabel =
-    hud.nearbyPrompt === 'herb'
-      ? t.gatherPrompt
-      : hud.nearbyPrompt === 'shrine'
-        ? t.shrinePrompt
-        : hud.nearbyPrompt === 'campfire'
-          ? t.campfirePrompt
-          : hud.nearbyPrompt === 'brazier'
-            ? t.brazierPrompt
-            : hud.nearbyPrompt === 'lore'
-              ? t.lorePrompt
-              : hud.nearbyPrompt === 'leshy_parley'
-                ? t.leshyParleyPrompt
-                : hud.nearbyPrompt === 'dam'
-                  ? t.damPrompt
-                  : hud.nearbyPrompt === 'barrow_rune'
-                    ? t.barrowRunePrompt
-                    : hud.nearbyPrompt === 'cursed_chest'
-                      ? t.cursedChestPrompt
-                      : hud.nearbyPrompt === 'cursed_chest_sealed'
-                        ? t.cursedChestSealedPrompt
-                        : hud.nearbyPrompt === 'barrow_relic'
-                          ? t.barrowRelicPrompt
-                          : t.talkPrompt;
+  const interactLabel = resolveInteractLabel(hud.nearbyPrompt, t);
 
   const showFloatingWorldPrompt =
     Boolean(hud.nearbyPrompt) && !hud.activeDialogue && Boolean(hud.worldPrompt?.visible);
 
   const TodIcon = hud.tod === 'dawn' ? Sun : hud.tod === 'dusk' ? CloudSun : Moon;
+
+  const signEntries = useMemo(
+    (): readonly [SignId, string, string, string][] => [
+      ['svarog', inputMode === 'gamepad' ? 'D↑' : formatBindingCode(settings.keybinds.sign_1.primary), 'M12 4L18 17H6Z M12 9L14.5 14.5H9.5Z', t.sign_svarog],
+      ['veles', inputMode === 'gamepad' ? 'D←' : formatBindingCode(settings.keybinds.sign_2.primary), 'M5 13C8 7 16 7 19 13 M8 16H16', t.sign_veles],
+      ['makosh', inputMode === 'gamepad' ? 'D↓' : formatBindingCode(settings.keybinds.sign_3.primary), 'M12 4L19 12L12 20L5 12Z M12 8V16', t.sign_makosh],
+      ['mara', inputMode === 'gamepad' ? 'D→' : formatBindingCode(settings.keybinds.sign_4.primary), 'M15 5A7 7 0 1 0 15 19 M11 9L14 15', t.sign_mara],
+    ],
+    [inputMode, settings.keybinds.sign_1.primary, settings.keybinds.sign_2.primary, settings.keybinds.sign_3.primary, settings.keybinds.sign_4.primary, t.sign_svarog, t.sign_veles, t.sign_makosh, t.sign_mara],
+  );
 
   return (
     <div
@@ -189,40 +223,23 @@ export function DesktopHUD({
 
             <div className="flex items-center gap-1" title={`${staminaPct}%`} data-testid="stamina-radial-arc">
               <svg viewBox="0 0 28 28" className="h-5 w-5 shrink-0" aria-hidden="true">
-                {Array.from({ length: 8 }).map((_, idx) => {
-                  const angleStart = (-135 + idx * 34) * (Math.PI / 180);
-                  const angleEnd = (-135 + idx * 34 + 26) * (Math.PI / 180);
-                  const r = 10;
-                  const x1 = 14 + r * Math.cos(angleStart);
-                  const y1 = 14 + r * Math.sin(angleStart);
-                  const x2 = 14 + r * Math.cos(angleEnd);
-                  const y2 = 14 + r * Math.sin(angleEnd);
-                  const lit = idx < activeStaminaSegments;
-                  return (
-                    <path
-                      key={idx}
-                      d={`M ${x1.toFixed(1)} ${y1.toFixed(1)} A ${r} ${r} 0 0 1 ${x2.toFixed(1)} ${y2.toFixed(1)}`}
-                      fill="none"
-                      stroke={lit ? '#c28d38' : '#232620'}
-                      strokeWidth="2.6"
-                      strokeLinecap="round"
-                    />
-                  );
-                })}
+                {STAMINA_ARC_PATHS.map((d, idx) => (
+                  <path
+                    key={idx}
+                    d={d}
+                    fill="none"
+                    stroke={idx < activeStaminaSegments ? '#c28d38' : '#232620'}
+                    strokeWidth="2.6"
+                    strokeLinecap="round"
+                  />
+                ))}
                 <circle cx="14" cy="14" r="2.6" fill="#131611" />
               </svg>
             </div>
           </div>
 
           <div className="flex items-center gap-1.5 pl-1">
-            {(
-              [
-                ['svarog', inputMode === 'gamepad' ? 'D↑' : formatBindingCode(settings.keybinds.sign_1.primary), 'M12 4L18 17H6Z M12 9L14.5 14.5H9.5Z', t.sign_svarog],
-                ['veles', inputMode === 'gamepad' ? 'D←' : formatBindingCode(settings.keybinds.sign_2.primary), 'M5 13C8 7 16 7 19 13 M8 16H16', t.sign_veles],
-                ['makosh', inputMode === 'gamepad' ? 'D↓' : formatBindingCode(settings.keybinds.sign_3.primary), 'M12 4L19 12L12 20L5 12Z M12 8V16', t.sign_makosh],
-                ['mara', inputMode === 'gamepad' ? 'D→' : formatBindingCode(settings.keybinds.sign_4.primary), 'M15 5A7 7 0 1 0 15 19 M11 9L14 15', t.sign_mara],
-              ] as [SignId, string, string, string][]
-            ).map(([signId, keyNum, path, label]) => {
+            {signEntries.map(([signId, keyNum, path, label]) => {
               const cd = hud.signCooldowns[signId];
               const active = hud.selectedSign === signId;
               return (
@@ -300,6 +317,23 @@ export function DesktopHUD({
               <span className="font-mono-code tabular-nums">
                 {hud.bestiary.discoveredCount}/{hud.bestiary.totalCount}
               </span>
+            </button>
+
+            <button
+              type="button"
+              tabIndex={-1}
+              data-testid="notebook-toggle"
+              onClick={onToggleNotebook}
+              title={t.act_notebook}
+              aria-label={t.notebookTitle}
+              className={`flex h-6 items-center gap-1 rounded-full px-2 text-[10px] transition-opacity ${
+                hud.notebookOpen
+                  ? 'bg-[#2a2d1e] text-[#e2d9b8] opacity-100 ring-1 ring-[#c9a86a]/70'
+                  : 'bg-black/35 text-[#c9a86a]/90 hover:bg-black/60 hover:text-[#e2d9b8]'
+              }`}
+            >
+              <BookMarked className="h-3 w-3" />
+              <span className="font-mono-code tabular-nums">{hud.notebook.entries.length}</span>
             </button>
           </div>
         </div>
@@ -425,6 +459,20 @@ export function DesktopHUD({
           <button
             type="button"
             tabIndex={-1}
+            data-testid="camera-reset-btn"
+            aria-label={`${t.act_camera_reset} [${formatBindingCode(settings.keybinds.camera_reset.primary)}]`}
+            title={`${t.act_camera_reset} [${formatBindingCode(settings.keybinds.camera_reset.primary)}]`}
+            onClick={(e) => {
+              e.currentTarget.blur();
+              onResetCamera();
+            }}
+            className="flex h-7 w-7 items-center justify-center rounded-full bg-black/30 text-[#8fc7d4] opacity-65 transition-opacity hover:bg-black/60 hover:opacity-100"
+          >
+            <Crosshair className="h-3.5 w-3.5" />
+          </button>
+          <button
+            type="button"
+            tabIndex={-1}
             aria-label={`${todText} [${formatBindingCode(settings.keybinds.cycle_tod.primary)}]`}
             title={`${todText} [${formatBindingCode(settings.keybinds.cycle_tod.primary)}]`}
             onClick={(e) => {
@@ -520,6 +568,24 @@ export function DesktopHUD({
           </div>
         )}
 
+        {hud.notebookToast && !hud.notebookOpen && !hud.activeDialogue && (
+          <div className="pointer-events-auto self-center">
+            <button
+              type="button"
+              tabIndex={-1}
+              data-testid="notebook-toast-btn"
+              onClick={(e) => {
+                e.currentTarget.blur();
+                onToggleNotebook();
+              }}
+              className="ui-jelly flex items-center gap-1.5 rounded border border-[#c9a86a]/75 bg-[#1c1f16]/95 px-3.5 py-1.5 font-serif text-xs font-semibold text-[#e2d9b8] shadow-lg transition-colors hover:bg-[#242819]"
+            >
+              <BookMarked className="h-3.5 w-3.5 text-[#c9a86a]" />
+              <span>{t.notebookToastText}</span>
+            </button>
+          </div>
+        )}
+
         {hud.nearbyPrompt && !hud.activeDialogue && !showFloatingWorldPrompt && (
           <div className="pointer-events-auto self-center">
             <button
@@ -554,4 +620,4 @@ export function DesktopHUD({
       </div>
     </div>
   );
-}
+});

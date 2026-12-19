@@ -130,7 +130,9 @@ export type TranslationMap = {
   act_sense: string;
   act_switch_blade: string;
   act_alchemy: string;
+  act_notebook: string;
   act_cycle_tod: string;
+  act_camera_reset: string;
   act_pause: string;
   hintsLine: string;
   alchemyTitle: string;
@@ -216,6 +218,56 @@ export type TranslationMap = {
   dlgHintGamepad: string;
   pagePrev: string;
   pageNext: string;
+  loadingWorldLabel: string;
+  loadStage_textures: string;
+  loadStage_ktx2: string;
+  loadStage_world: string;
+  loadStage_shaders: string;
+  loadStage_ready: string;
+  notebookTitle: string;
+  notebookSubtitle: string;
+  notebookTabTales: string;
+  notebookTabClues: string;
+  notebookTabRumors: string;
+  notebookTabChronicle: string;
+  notebookEmpty: string;
+  notebookToastText: string;
+  notebookFooterHint: string;
+  rightnessHeading: string;
+  chronicleDeckHeading: string;
+  chronicleFactionsHeading: string;
+  chronicleWorldHeading: string;
+  chronicleOriginHeading: string;
+  faction_vygon: string;
+  faction_fox_law: string;
+  faction_yaga: string;
+  chronicleGuardLabel: string;
+  chronicleSwarmLabel: string;
+  chronicleTollActive: string;
+  chronicleHearthWardActive: string;
+  contractsBoardTitle: string;
+  folkloreDeckLabel: string;
+  deck_slavic: string;
+  deck_norse: string;
+  deck_finnish: string;
+  deck_turkic: string;
+  promptNpcDoroga: string;
+  promptNpcWanderer: string;
+  promptNpcChildren: string;
+  promptNpcKolobok: string;
+  promptNpcFoxLaw: string;
+  promptNpcYaga: string;
+  promptNpcBarrowBottom: string;
+  promptDoughClue: string;
+  promptInspectDoll: string;
+  promptDobrynyaMarker: string;
+  promptOuterRiteMill: string;
+  promptOuterRiteBell: string;
+  promptOuterRiteBeacon: string;
+  confirmRestartTitle: string;
+  confirmRestartBody: string;
+  confirmRestartYes: string;
+  confirmRestartCancel: string;
 };
 
 const EN: TranslationMap = {
@@ -283,7 +335,7 @@ const EN: TranslationMap = {
   act_move_back: 'Move Back',
   act_move_left: 'Strafe Left',
   act_move_right: 'Strafe Right',
-  act_jump: 'Jump (Space / RMB Tap)',
+  act_jump: 'Jump (Space)',
   act_dash: 'Pirouette Dodge',
   act_attack_light: 'Fast Strike (LMB)',
   act_attack_heavy: 'Heavy Cleave',
@@ -305,9 +357,11 @@ const EN: TranslationMap = {
   act_sense: 'Vedun Sense / Talk',
   act_switch_blade: 'Switch Steel / Silver',
   act_alchemy: 'Forge & Alchemy',
+  act_notebook: 'Tale Notebook [T]',
   act_cycle_tod: 'Shift Time of Day',
+  act_camera_reset: 'Center Camera Behind Hero',
   act_pause: 'Pause Menu',
-  hintsLine: 'WASD Move · Hold RMB Steer · Tab Target · LMB/F Strike · 1-4 Sign · 5-8 Skills/Spells · Shift Dodge · Q Cast · E Sense',
+  hintsLine: 'WASD Move · LMB+RMB Run to Cursor · RMB Steer · LMB Look/Strike · Tab Target · Space Jump · Shift Dodge · Q Sign · E Sense',
   alchemyTitle: 'Campfire Alchemy & Blade Forge',
   brewOil: 'Apply Monster Oil (1 Herb)',
   forgeSilver: 'Reforge Silver Edge (1 Trophy + 80 Silver)',
@@ -391,6 +445,56 @@ const EN: TranslationMap = {
   dlgHintGamepad: '[A]',
   pagePrev: 'Prev',
   pageNext: 'Next',
+  loadingWorldLabel: 'Forging Gloamwood',
+  loadStage_textures: 'PBR Maps & Irises',
+  loadStage_ktx2: 'KTX2 Basis Pipeline',
+  loadStage_world: 'Mire & Barrow Geometry',
+  loadStage_shaders: 'Compiling Shaders',
+  loadStage_ready: 'Ready',
+  notebookTitle: 'Notebook',
+  notebookSubtitle: 'tales of these lands — written and lived',
+  notebookTabTales: 'Tales',
+  notebookTabClues: 'Fragments',
+  notebookTabRumors: 'Rumors',
+  notebookTabChronicle: 'Chronicle & Forces',
+  notebookEmpty: 'Nothing written here yet. Wanderers, campfires, and tracks are your ink.',
+  notebookToastText: 'Notebook: new entry',
+  notebookFooterHint: 'T — toggle without pause · verified by living, not reading · wax: truth, charcoal: half, ochre: lie',
+  rightnessHeading: 'Rightness',
+  chronicleDeckHeading: 'Active Folklore Tradition',
+  chronicleFactionsHeading: 'Powers of Gloamwood',
+  chronicleWorldHeading: 'Living Road Chronicle',
+  chronicleOriginHeading: 'Blood Oath & Memory',
+  faction_vygon: 'Vygon Circle',
+  faction_fox_law: 'Fox-Law',
+  faction_yaga: 'Yaga’s Threshold',
+  chronicleGuardLabel: 'Village Guard',
+  chronicleSwarmLabel: 'Night Swarm',
+  chronicleTollActive: 'Crossroads Toll Active',
+  chronicleHearthWardActive: 'Threshold Hearth Ward',
+  contractsBoardTitle: 'Bounty Board',
+  folkloreDeckLabel: 'Folklore Deck',
+  deck_slavic: 'Slavic',
+  deck_norse: 'Norse',
+  deck_finnish: 'Finnish',
+  deck_turkic: 'Turkic',
+  promptNpcDoroga: '[E] Speak with Doroga the Smith',
+  promptNpcWanderer: '[E] Hear the Wanderer & Rumors',
+  promptNpcChildren: '[E] Listen to the Well Children',
+  promptNpcKolobok: '[E] Approach the Rolling Kolobok',
+  promptNpcFoxLaw: '[E] Parley with Fox-Law',
+  promptNpcYaga: '[E] Cross Baba Yaga’s Threshold',
+  promptNpcBarrowBottom: '[E] Face the Inverted Stove (Bottom)',
+  promptDoughClue: '[E] Inspect Warm Dough Crumbs',
+  promptInspectDoll: '[E] Examine Zoryana’s Doll',
+  promptDobrynyaMarker: '[E] Read Dobrynya’s Spear-Cairn',
+  promptOuterRiteMill: '[E] Free the Watermill Sluice Gate',
+  promptOuterRiteBell: '[E] Strike the Sunken Bog Bell',
+  promptOuterRiteBeacon: '[E] Kindle Karachun Ash Beacon',
+  confirmRestartTitle: 'Begin a New Hunt?',
+  confirmRestartBody: 'Your current battle in Gloamwood is still active. Starting anew will reset your progress.',
+  confirmRestartYes: 'New Hunt',
+  confirmRestartCancel: 'Cancel',
 };
 
 const RU: TranslationMap = {
@@ -459,7 +563,7 @@ const RU: TranslationMap = {
   act_move_back: 'Назад',
   act_move_left: 'Влево',
   act_move_right: 'Вправо',
-  act_jump: 'Прыжок (Space / клик ПКМ)',
+  act_jump: 'Прыжок (Space)',
   act_dash: 'Пируэт / уклон',
   act_attack_light: 'Быстрый удар (ЛКМ)',
   act_attack_heavy: 'Сильный удар',
@@ -481,9 +585,11 @@ const RU: TranslationMap = {
   act_sense: 'Чутьё / Разговор',
   act_switch_blade: 'Сталь / Серебро',
   act_alchemy: 'Ковка и алхимия',
+  act_notebook: 'Тетрадь сказок [T]',
   act_cycle_tod: 'Смена суток',
+  act_camera_reset: 'Камера за спину героя',
   act_pause: 'Пауза',
-  hintsLine: 'WASD шаг · Зажми ПКМ камера · Tab цель · ЛКМ/F удары · 1-4 знаки · 5-8 умения и заклинания · Shift уклон · E чутьё',
+  hintsLine: 'WASD шаг · ЛКМ+ПКМ бег к курсору · ПКМ поворот · ЛКМ обзор/удар · Tab цель · Space прыжок · Shift уклон · E чутьё',
   alchemyTitle: 'Костёр, алхимия и ковка',
   brewOil: 'Нанести масло на клинок (1 трава)',
   forgeSilver: 'Перековать серебро (1 трофей + 80 серебра)',
@@ -567,6 +673,56 @@ const RU: TranslationMap = {
   dlgHintGamepad: '[A]',
   pagePrev: 'Назад',
   pageNext: 'Далее',
+  loadingWorldLabel: 'Сотворение Лихолесья',
+  loadStage_textures: 'PBR-карты и кэш текстур',
+  loadStage_ktx2: 'Конвейер KTX2 / Basis',
+  loadStage_world: 'Топь, чаща и курган',
+  loadStage_shaders: 'Компиляция шейдеров',
+  loadStage_ready: 'Готово',
+  notebookTitle: 'Тетрадь',
+  notebookSubtitle: 'сказки этих земель — записаны и прожиты',
+  notebookTabTales: 'Сказки',
+  notebookTabClues: 'Обрывки',
+  notebookTabRumors: 'Слухи',
+  notebookTabChronicle: 'Хроника и Силы',
+  notebookEmpty: 'Здесь ещё ничего не записано. Странники, костры и следы — твои чернила.',
+  notebookToastText: 'Тетрадь: новая запись',
+  notebookFooterHint: 'T — открыть без паузы · проверяется прожитием · воск — правда, уголь — полуправда, охра — ложь',
+  rightnessHeading: 'Правость',
+  chronicleDeckHeading: 'Фольклорная кампания',
+  chronicleFactionsHeading: 'Силы Лихолесья',
+  chronicleWorldHeading: 'Хроника Живой Дороги',
+  chronicleOriginHeading: 'Прошлое и память',
+  faction_vygon: 'Круг Выгони',
+  faction_fox_law: 'Лиса-Закон',
+  faction_yaga: 'Порог Яги',
+  chronicleGuardLabel: 'Стража околицы',
+  chronicleSwarmLabel: 'Ночной рой',
+  chronicleTollActive: 'Дорожный учёт Лисы',
+  chronicleHearthWardActive: 'Тёплый заслон Порога',
+  contractsBoardTitle: 'Доска заказов',
+  folkloreDeckLabel: 'Фольклор мира',
+  deck_slavic: 'Славянский',
+  deck_norse: 'Северный',
+  deck_finnish: 'Финский',
+  deck_turkic: 'Тюркский',
+  promptNpcDoroga: '[E] Говорить с кузнецом Дорогой',
+  promptNpcWanderer: '[E] Слушать Странника у костра',
+  promptNpcChildren: '[E] Послушать детей у колодца',
+  promptNpcKolobok: '[E] Подойти к Колобку',
+  promptNpcFoxLaw: '[E] Держать ответ перед Лисой',
+  promptNpcYaga: '[E] Встать на порог Избы Яги',
+  promptNpcBarrowBottom: '[E] Подойти к Перевёрнутой печи («Дно»)',
+  promptDoughClue: '[E] Осмотреть крошки сырого теста',
+  promptInspectDoll: '[E] Осмотреть куклу Василису',
+  promptDobrynyaMarker: '[E] Осмотреть метку Добрыни (Копьё)',
+  promptOuterRiteMill: '[E] Освободить шлюз водяной мельницы',
+  promptOuterRiteBell: '[E] Ударить в затопленный колокол трясины',
+  promptOuterRiteBeacon: '[E] Зажечь маяк Карачуна у пепелища',
+  confirmRestartTitle: 'Начать новую охоту?',
+  confirmRestartBody: 'Текущая вылазка в Лихолесье приостановлена. Начало заново сбросит прогресс боя.',
+  confirmRestartYes: 'Начать заново',
+  confirmRestartCancel: 'Отмена',
 };
 
 const UK: TranslationMap = {
@@ -712,6 +868,12 @@ const UK: TranslationMap = {
   dlgHintGamepad: '[A]',
   pagePrev: 'Назад',
   pageNext: 'Далі',
+  loadingWorldLabel: 'Творення Лихолісся',
+  loadStage_textures: 'PBR-мапи та кеш текстур',
+  loadStage_ktx2: 'Конвеєр KTX2 / Basis',
+  loadStage_world: 'Трясовина і курган',
+  loadStage_shaders: 'Компіляція шейдерів',
+  loadStage_ready: 'Готово',
 };
 
 const PL: TranslationMap = {

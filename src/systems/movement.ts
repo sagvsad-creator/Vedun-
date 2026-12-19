@@ -18,10 +18,14 @@ export interface MovementTuning {
 }
 
 export interface HeroMoveInput {
-  forward: number; // +1 forward along camera, -1 back
+  forward: number; // +1 forward, -1 back
   right: number; // +1 strafe right along camera, -1 left
+  turnInput?: number; // +1 turn left (A), -1 turn right (D) when NOT RMB-steering & NOT target-locked
+  lockedTargetPos?: { x: number; z: number } | null; // active target lock: slerp face target, never turn back
   cameraYaw?: number; // camera facing yaw (default Math.PI = north -Z)
   steerWithCamera?: boolean; // WoW-style RMB steering: face cameraYaw while strafing/backpedaling
+  faceCameraOnRightMouse?: boolean; // RMB held: rotate hero toward camera horizontal facing even when idle
+  moveTowardDir?: { x: number; z: number } | null; // LMB+RMB run toward cursor XZ vector
   dashPressed: boolean;
   jumpPressed?: boolean;
   jumpHeld?: boolean;
@@ -95,6 +99,45 @@ function normalizeAngleDelta(from: number, to: number): number {
   return diff;
 }
 
+export function resolvePositionOutsideObstacles(
+  pos: { x: number; z: number },
+  obstacles: readonly CircleCollider[],
+  heroRadius = 0.55,
+  arenaRadius = 220,
+): void {
+  const maxR = Math.max(2, arenaRadius - heroRadius);
+  const maxRSq = maxR * maxR;
+  for (let pass = 0; pass < 3; pass++) {
+    let adjusted = false;
+    for (let i = 0; i < obstacles.length; i++) {
+      const obs = obstacles[i];
+      const dx = pos.x - obs.x;
+      const dz = pos.z - obs.z;
+      const minDist = obs.radius + heroRadius;
+      const distSq = dx * dx + dz * dz;
+      if (distSq < minDist * minDist) {
+        adjusted = true;
+        if (distSq > 1e-10) {
+          const dist = Math.sqrt(distSq);
+          const push = (minDist - dist) / dist;
+          pos.x += dx * push;
+          pos.z += dz * push;
+        } else {
+          pos.z += minDist;
+        }
+      }
+    }
+    const rSq = pos.x * pos.x + pos.z * pos.z;
+    if (rSq > maxRSq) {
+      const scale = maxR / Math.sqrt(rSq);
+      pos.x *= scale;
+      pos.z *= scale;
+      adjusted = true;
+    }
+    if (!adjusted) break;
+  }
+}
+
 export function stepHeroLocomotion(
   state: HeroLocomotionState,
   input: HeroMoveInput,
@@ -105,13 +148,46 @@ export function stepHeroLocomotion(
   heroRadius = 0.55,
 ): { dashed: boolean; jumped: boolean; landed: boolean; impactSpeed: number; moved: number } {
   const camYaw = input.cameraYaw ?? Math.PI;
-  const fwdX = Math.sin(camYaw);
-  const fwdZ = Math.cos(camYaw);
-  const rightX = -Math.cos(camYaw);
-  const rightZ = Math.sin(camYaw);
+  const turnInput = input.turnInput ?? 0;
+  if (!input.lockedTargetPos && !input.steerWithCamera && Math.abs(turnInput) > 1e-4) {
+    // Classic WoW A/D character turn around Y axis when neither RMB nor target lock is active
+    state.yaw += turnInput * 2.75 * dt;
+    if (state.yaw > Math.PI * 4) state.yaw -= Math.PI * 2;
+    else if (state.yaw < -Math.PI * 4) state.yaw += Math.PI * 2;
+  }
 
-  let ix = fwdX * input.forward + rightX * input.right;
-  let iz = fwdZ * input.forward + rightZ * input.right;
+  // Compute locomotion basis:
+  // - If target-locked: basis is anchored to targetYaw so A/D orbits enemy cleanly even during free-look LMB
+  // - If LMB+RMB dual run toward cursor: move directly along moveTowardDir unless WASD overrides laterally
+  let targetYaw: number | null = null;
+  if (input.lockedTargetPos) {
+    const tdx = input.lockedTargetPos.x - state.x;
+    const tdz = input.lockedTargetPos.z - state.z;
+    if (tdx * tdx + tdz * tdz > 0.01) {
+      targetYaw = Math.atan2(tdx, tdz);
+    }
+  }
+
+  const moveYaw =
+    targetYaw !== null
+      ? targetYaw
+      : input.steerWithCamera || Math.abs(input.right) > 1e-4
+        ? camYaw
+        : state.yaw;
+  const fwdX = Math.sin(moveYaw);
+  const fwdZ = Math.cos(moveYaw);
+  const rightX = -Math.cos(moveYaw);
+  const rightZ = Math.sin(moveYaw);
+
+  let ix = 0;
+  let iz = 0;
+  if (input.moveTowardDir && Math.abs(input.right) < 1e-4 && input.forward >= 0) {
+    ix = input.moveTowardDir.x;
+    iz = input.moveTowardDir.z;
+  } else {
+    ix = fwdX * input.forward + rightX * input.right;
+    iz = fwdZ * input.forward + rightZ * input.right;
+  }
   const len = Math.hypot(ix, iz);
   if (len > 1e-4) {
     ix /= len;
@@ -210,7 +286,7 @@ export function stepHeroLocomotion(
     const blend = 1 - Math.exp(-accelRate * dt);
     state.vx += (targetVx - state.vx) * blend;
     state.vz += (targetVz - state.vz) * blend;
-    if (len <= 1e-4 && Math.hypot(state.vx, state.vz) < 0.02) {
+    if (len <= 1e-4 && state.vx * state.vx + state.vz * state.vz < 0.0004) {
       state.vx = 0;
       state.vz = 0;
     }
@@ -220,30 +296,7 @@ export function stepHeroLocomotion(
   state.x += state.vx * dt;
   state.z += state.vz * dt;
 
-  for (let i = 0; i < obstacles.length; i++) {
-    const obs = obstacles[i];
-    const dx = state.x - obs.x;
-    const dz = state.z - obs.z;
-    const dist = Math.hypot(dx, dz);
-    const minDist = obs.radius + heroRadius;
-    if (dist < minDist) {
-      if (dist > 1e-5) {
-        const push = (minDist - dist) / dist;
-        state.x += dx * push;
-        state.z += dz * push;
-      } else {
-        state.z += minDist;
-      }
-    }
-  }
-
-  const maxR = Math.max(2, tuning.arenaRadius - heroRadius);
-  const r = Math.hypot(state.x, state.z);
-  if (r > maxR) {
-    const scale = maxR / r;
-    state.x *= scale;
-    state.z *= scale;
-  }
+  resolvePositionOutsideObstacles(state, obstacles, heroRadius, tuning.arenaRadius);
 
   state.groundY = heightAt(state.x, state.z);
 
@@ -274,20 +327,46 @@ export function stepHeroLocomotion(
   const moved = Math.hypot(state.x - prevX, state.z - prevZ);
   state.totalDistance += moved;
   state.isMoving = moved > 1e-4;
-  if (input.steerWithCamera && (input.lungeSpeed ?? 0) <= 0.01) {
-    // WoW-style RMB steering: Voymir turns smoothly to camera heading for circle-strafing & tactical retreat
+  if (input.lockedTargetPos && (input.lungeSpeed ?? 0) <= 0.01) {
+    // Target-locked combat stance: hero smoothly faces locked enemy on XZ, never turning back while orbiting
+    const tdx = input.lockedTargetPos.x - state.x;
+    const tdz = input.lockedTargetPos.z - state.z;
+    if (tdx * tdx + tdz * tdz > 0.01) {
+      const faceYaw = Math.atan2(tdx, tdz);
+      const delta = normalizeAngleDelta(state.yaw, faceYaw);
+      state.yaw += delta * (1 - Math.exp(-tuning.turnSpeed * 1.45 * dt));
+    }
+    if (state.isMoving && state.isGrounded) {
+      state.gaitPhase += moved * 2.4;
+    }
+  } else if (input.moveTowardDir && len > 1e-4 && (input.lungeSpeed ?? 0) <= 0.01) {
+    // LMB+RMB cursor-directed run: hero turns cleanly toward cursor XZ direction
+    const cursorYaw = Math.atan2(ix, iz);
+    const delta = normalizeAngleDelta(state.yaw, cursorYaw);
+    state.yaw += delta * (1 - Math.exp(-tuning.turnSpeed * 1.45 * dt));
+    if (state.isMoving && state.isGrounded) {
+      state.gaitPhase += moved * 2.4;
+    }
+  } else if (
+    (input.faceCameraOnRightMouse || (input.steerWithCamera && len > 1e-4)) &&
+    (input.lungeSpeed ?? 0) <= 0.01
+  ) {
+    // WoW-style RMB steering: Voymir turns smoothly to camera horizontal heading (even standing on RMB-only)
     const delta = normalizeAngleDelta(state.yaw, camYaw);
     state.yaw += delta * (1 - Math.exp(-tuning.turnSpeed * 1.45 * dt));
+    if (state.isMoving && state.isGrounded) {
+      state.gaitPhase += moved * 2.4;
+    }
   } else if (state.isMoving && (input.lungeSpeed ?? 0) <= 0.01) {
     if (state.isGrounded) {
       state.gaitPhase += moved * 2.4;
     }
-    const targetYaw = Math.atan2(state.x - prevX, state.z - prevZ);
-    const delta = normalizeAngleDelta(state.yaw, targetYaw);
-    state.yaw += delta * (1 - Math.exp(-tuning.turnSpeed * dt));
-  }
-  if (input.steerWithCamera && state.isMoving && state.isGrounded) {
-    state.gaitPhase += moved * 2.4;
+    // Only face intended movement vector when active intent exists; never let obstacle pushouts spin hero yaw
+    if (len > 1e-4 && Math.abs(turnInput) <= 1e-4 && input.forward >= -0.05) {
+      const desiredYaw = Math.atan2(ix, iz);
+      const delta = normalizeAngleDelta(state.yaw, desiredYaw);
+      state.yaw += delta * (1 - Math.exp(-tuning.turnSpeed * dt));
+    }
   }
 
   return { dashed, jumped, landed, impactSpeed, moved };

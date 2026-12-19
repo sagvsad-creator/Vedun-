@@ -1,10 +1,10 @@
-import { useEffect, useMemo, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useState } from 'react';
 import type { TranslationMap } from '../core/i18n';
 import type { ActiveInputMode } from '../hooks/useInputMode';
 import type { ActiveDialogue } from '../systems/contracts';
 import { paginateDialogueText } from '../utils/dialoguePagination';
 
-export function DialogueOverlay(props: {
+export const DialogueOverlay = memo(function DialogueOverlay(props: {
   dialogue: ActiveDialogue;
   t: TranslationMap;
   inputMode?: ActiveInputMode;
@@ -29,13 +29,13 @@ export function DialogueOverlay(props: {
         ? t.dlgHintGamepad
         : t.dlgHintDesktop;
 
-  const advancePageOrClose = () => {
+  const advancePageOrClose = useCallback(() => {
     if (hasMorePages) {
       setPageIdx((p) => Math.min(pages.length - 1, p + 1));
     } else if (dialogue.choices.length === 0) {
       onClose();
     }
-  };
+  }, [hasMorePages, pages.length, dialogue.choices.length, onClose]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -48,7 +48,7 @@ export function DialogueOverlay(props: {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  });
+  }, [hasMorePages, dialogue.choices.length, advancePageOrClose]);
 
   useEffect(() => {
     if (inputMode !== 'gamepad') return;
@@ -69,7 +69,7 @@ export function DialogueOverlay(props: {
       }
     }, 80);
     return () => window.clearInterval(id);
-  });
+  }, [inputMode, hasMorePages, dialogue.choices.length, advancePageOrClose]);
 
   return (
     <div
@@ -148,4 +148,4 @@ export function DialogueOverlay(props: {
       </div>
     </div>
   );
-}
+});

@@ -143,13 +143,15 @@ export function resolveAbilityImpact(opts: {
 
   if (ability === 'whirlwind') {
     const cfg = signsTuning.abilities.whirlwind;
+    const radiusSq = cfg.radius * cfg.radius;
     for (let i = 0; i < enemies.length; i++) {
       const e = enemies[i];
       if (e.hp <= 0) continue;
       const dx = e.x - heroX;
       const dz = e.z - heroZ;
-      const dist = Math.hypot(dx, dz);
-      if (dist > cfg.radius) continue;
+      const distSq = dx * dx + dz * dz;
+      if (distSq > radiusSq) continue;
+      const dist = Math.sqrt(distSq);
 
       const dmgRes = computeBladeDamage(
         cfg.baseDamage,
@@ -180,13 +182,15 @@ export function resolveAbilityImpact(opts: {
     }
   } else if (ability === 'lunge') {
     const cfg = signsTuning.abilities.lunge;
+    const reachSq = cfg.reach * cfg.reach;
     for (let i = 0; i < enemies.length; i++) {
       const e = enemies[i];
       if (e.hp <= 0) continue;
       const dx = e.x - heroX;
       const dz = e.z - heroZ;
-      const dist = Math.hypot(dx, dz);
-      if (dist > cfg.reach) continue;
+      const distSq = dx * dx + dz * dz;
+      if (distSq > reachSq) continue;
+      const dist = Math.sqrt(distSq);
       const dot = dist > 1e-4 ? (dx / dist) * hx + (dz / dist) * hz : 1;
       if (dot < 0.25 && dist > 1.2) continue;
 
@@ -218,14 +222,16 @@ export function resolveAbilityImpact(opts: {
     }
   } else if (ability === 'perun') {
     const cfg = signsTuning.abilities.perun;
+    const rangeSq = cfg.range * cfg.range;
     const candidates: { enemy: EnemyEntity; dist: number; dot: number }[] = [];
     for (let i = 0; i < enemies.length; i++) {
       const e = enemies[i];
       if (e.hp <= 0) continue;
       const dx = e.x - heroX;
       const dz = e.z - heroZ;
-      const dist = Math.hypot(dx, dz);
-      if (dist > cfg.range) continue;
+      const distSq = dx * dx + dz * dz;
+      if (distSq > rangeSq) continue;
+      const dist = Math.sqrt(distSq);
       const dot = dist > 1e-4 ? (dx / dist) * hx + (dz / dist) * hz : 1;
       if (dot >= 0.2 || dist <= 2.4) {
         candidates.push({ enemy: e, dist, dot });
@@ -239,13 +245,15 @@ export function resolveAbilityImpact(opts: {
       while (chosen.length < cfg.maxTargets) {
         const last = chosen[chosen.length - 1];
         let bestNext: EnemyEntity | null = null;
-        let bestD = cfg.chainRadius;
+        let bestDSq = cfg.chainRadius * cfg.chainRadius;
         for (let i = 0; i < enemies.length; i++) {
           const cand = enemies[i];
           if (cand.hp <= 0 || chosen.includes(cand)) continue;
-          const d = Math.hypot(cand.x - last.x, cand.z - last.z);
-          if (d <= bestD) {
-            bestD = d;
+          const cdx = cand.x - last.x;
+          const cdz = cand.z - last.z;
+          const dSq = cdx * cdx + cdz * cdz;
+          if (dSq <= bestDSq) {
+            bestDSq = dSq;
             bestNext = cand;
           }
         }
@@ -280,14 +288,14 @@ export function resolveAbilityImpact(opts: {
     }
   } else if (ability === 'nav_ritual') {
     const cfg = signsTuning.abilities.nav_ritual;
+    const radiusSq = cfg.radius * cfg.radius;
     let totalDamage = 0;
     for (let i = 0; i < enemies.length; i++) {
       const e = enemies[i];
       if (e.hp <= 0) continue;
       const dx = e.x - heroX;
       const dz = e.z - heroZ;
-      const dist = Math.hypot(dx, dz);
-      if (dist > cfg.radius) continue;
+      if (dx * dx + dz * dz > radiusSq) continue;
       const wardMult = e.isBoss && leshyWardActive ? 0.72 : 1.0;
       const dmg = Math.max(1, Math.round(cfg.damage * powerMult * wardMult));
       e.hp = Math.max(0, e.hp - dmg);

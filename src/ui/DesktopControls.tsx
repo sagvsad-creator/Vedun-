@@ -1,10 +1,24 @@
 import { Pause, Play, SkipBack, SkipForward } from 'lucide-react';
+import { memo, useMemo } from 'react';
 import { getTrackDisplayTitle, type MusicCarouselState, type MusicTrackMeta } from '../audio/musicCarousel';
 import type { AbilityId } from '../core/events';
 import type { TranslationMap } from '../core/i18n';
 import { formatBindingCode, type GameSettings } from '../core/settings';
 import type { ActiveInputMode } from '../hooks/useInputMode';
 import type { SceneSnapshot } from '../view/helloScene';
+
+const BLIP_COLOR_CLASS: Record<string, string> = {
+  boss: 'h-2.5 w-2.5 bg-[#e67e22] ring-1 ring-[#f3d18d]/80',
+  enemy: 'h-1.5 w-1.5 bg-[#d44c49]',
+  totem: 'h-1.5 w-1.5 bg-[#b83238]',
+  brazier: 'h-1.5 w-1.5 bg-[#7ab6c4]',
+  campfire: 'h-2 w-2 bg-[#d99b3c]',
+  dam: 'h-2 w-2 bg-[#62d9e8]',
+  rune: 'h-1.5 w-1.5 bg-[#4cd495]',
+  chest: 'h-2 w-2 bg-[#f4cf6e]',
+  relic: 'h-2 w-2 bg-[#8fc7d4] ring-1 ring-[#f4cf6e]/75',
+  rite: 'h-2 w-2 bg-[#7ce6ff] ring-1 ring-[#f2d06b]/80',
+};
 
 interface DesktopControlsProps {
   hud: SceneSnapshot;
@@ -22,7 +36,7 @@ interface DesktopControlsProps {
   onMusicNext: () => void;
 }
 
-export function DesktopControls({
+export const DesktopControls = memo(function DesktopControls({
   hud,
   settings,
   t,
@@ -42,40 +56,57 @@ export function DesktopControls({
   const lightBadge = isGamepad ? 'X' : formatBindingCode(settings.keybinds.attack_light.primary);
   const heavyBadge = isGamepad ? 'Y' : formatBindingCode(settings.keybinds.attack_heavy.primary);
 
-  const abilities: [AbilityId, string, string, string, string, string][] = [
+  const abilities = useMemo(
+    (): readonly [AbilityId, string, string, string, string, string][] => [
+      [
+        'whirlwind',
+        isGamepad ? 'LT' : formatBindingCode(settings.keybinds.ability_whirl.primary),
+        t.ab_whirlwind,
+        t.act_ability_whirl,
+        'text-[#8fc7d4] hover:drop-shadow-[0_0_8px_rgba(143,199,212,0.8)]',
+        'M12 4C16.5 4 20 7.5 20 12C20 16 17 19 13 19.5M12 8C9.2 8 7.5 10 7.5 12.5C7.5 15 9.5 16.5 12 16.5M5 9L3.5 13L7.5 12',
+      ],
+      [
+        'lunge',
+        isGamepad ? 'RB' : formatBindingCode(settings.keybinds.ability_lunge.primary),
+        t.ab_lunge,
+        t.act_ability_lunge,
+        'text-[#d8b76a] hover:drop-shadow-[0_0_8px_rgba(216,183,106,0.85)]',
+        'M4 16L17 5M17 5L12 5M17 5L17 10M6 19C9 15 12 13 18 12',
+      ],
+      [
+        'perun',
+        isGamepad ? 'LB' : formatBindingCode(settings.keybinds.spell_perun.primary),
+        t.ab_perun,
+        t.act_spell_perun,
+        'text-[#8ad4eb] hover:drop-shadow-[0_0_8px_rgba(138,212,235,0.85)]',
+        'M13.5 3L6.5 12.5H12L10.5 21L18 11H12.5L13.5 3Z',
+      ],
+      [
+        'nav_ritual',
+        isGamepad ? 'RT' : formatBindingCode(settings.keybinds.spell_nav.primary),
+        t.ab_nav_ritual,
+        t.act_spell_nav,
+        'text-[#d96267] hover:drop-shadow-[0_0_8px_rgba(217,98,103,0.85)]',
+        'M12 4C8.5 7 6 10.2 6 13.5C6 17 8.7 19.8 12 20C15.3 19.8 18 17 18 13.5C18 10.2 15.5 7 12 4ZM9.5 13L12 16.5L14.5 13',
+      ],
+    ],
     [
-      'whirlwind',
-      isGamepad ? 'LT' : formatBindingCode(settings.keybinds.ability_whirl.primary),
+      isGamepad,
+      settings.keybinds.ability_whirl.primary,
+      settings.keybinds.ability_lunge.primary,
+      settings.keybinds.spell_perun.primary,
+      settings.keybinds.spell_nav.primary,
       t.ab_whirlwind,
       t.act_ability_whirl,
-      'text-[#8fc7d4] hover:drop-shadow-[0_0_8px_rgba(143,199,212,0.8)]',
-      'M12 4C16.5 4 20 7.5 20 12C20 16 17 19 13 19.5M12 8C9.2 8 7.5 10 7.5 12.5C7.5 15 9.5 16.5 12 16.5M5 9L3.5 13L7.5 12',
-    ],
-    [
-      'lunge',
-      isGamepad ? 'RB' : formatBindingCode(settings.keybinds.ability_lunge.primary),
       t.ab_lunge,
       t.act_ability_lunge,
-      'text-[#d8b76a] hover:drop-shadow-[0_0_8px_rgba(216,183,106,0.85)]',
-      'M4 16L17 5M17 5L12 5M17 5L17 10M6 19C9 15 12 13 18 12',
-    ],
-    [
-      'perun',
-      isGamepad ? 'LB' : formatBindingCode(settings.keybinds.spell_perun.primary),
       t.ab_perun,
       t.act_spell_perun,
-      'text-[#8ad4eb] hover:drop-shadow-[0_0_8px_rgba(138,212,235,0.85)]',
-      'M13.5 3L6.5 12.5H12L10.5 21L18 11H12.5L13.5 3Z',
-    ],
-    [
-      'nav_ritual',
-      isGamepad ? 'RT' : formatBindingCode(settings.keybinds.spell_nav.primary),
       t.ab_nav_ritual,
       t.act_spell_nav,
-      'text-[#d96267] hover:drop-shadow-[0_0_8px_rgba(217,98,103,0.85)]',
-      'M12 4C8.5 7 6 10.2 6 13.5C6 17 8.7 19.8 12 20C15.3 19.8 18 17 18 13.5C18 10.2 15.5 7 12 4ZM9.5 13L12 16.5L14.5 13',
     ],
-  ];
+  );
 
   // Rotate blips into camera-relative compass space so Top = Camera Forward
   const cosYaw = Math.cos(hud.cameraYaw);
@@ -101,26 +132,7 @@ export function DesktopControls({
             const clampScale = Math.min(1, 24 / Math.max(1, Math.hypot(rx, rz)));
             const px = 40 + ((rx * clampScale) / mapRange) * 31;
             const py = 40 - ((rz * clampScale) / mapRange) * 31;
-            const colorClass =
-              b.kind === 'boss'
-                ? 'h-2.5 w-2.5 bg-[#e67e22] ring-1 ring-[#f3d18d]/80'
-                : b.kind === 'enemy'
-                  ? 'h-1.5 w-1.5 bg-[#d44c49]'
-                  : b.kind === 'totem'
-                    ? 'h-1.5 w-1.5 bg-[#b83238]'
-                    : b.kind === 'brazier'
-                      ? 'h-1.5 w-1.5 bg-[#7ab6c4]'
-                      : b.kind === 'campfire'
-                        ? 'h-2 w-2 bg-[#d99b3c]'
-                        : b.kind === 'dam'
-                          ? 'h-2 w-2 bg-[#62d9e8]'
-                          : b.kind === 'rune'
-                            ? 'h-1.5 w-1.5 bg-[#4cd495]'
-                            : b.kind === 'chest'
-                              ? 'h-2 w-2 bg-[#f4cf6e]'
-                              : b.kind === 'relic'
-                                ? 'h-2 w-2 bg-[#8fc7d4] ring-1 ring-[#f4cf6e]/75'
-                                : 'h-1.5 w-1.5 bg-[#5ec484]';
+            const colorClass = BLIP_COLOR_CLASS[b.kind] ?? 'h-1.5 w-1.5 bg-[#5ec484]';
             return (
               <span
                 key={`${b.kind}-${idx}`}
@@ -333,4 +345,4 @@ export function DesktopControls({
       </div>
     </div>
   );
-}
+});

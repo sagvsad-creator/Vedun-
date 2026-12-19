@@ -2699,3 +2699,84 @@ export function getLocalizedBestiaryEntry(
     tactic: isRu ? entry.tacticRu : entry.tacticEn,
   };
 }
+
+export type WispTopicId = 'dam' | 'barrow' | 'chest' | 'perun_circle' | 'watchpost';
+
+const CAMPFIRE_CHRONICLES: Record<'dawn' | 'dusk' | 'night', { titleRu: string; lineRu: string; titleEn: string; lineEn: string }> = {
+  dawn: {
+    titleRu: 'ХРОНИКА КОСТРА · РАССВЕТ',
+    lineRu: '«Угли хранят тёплое дыхание Зоряны и старосты: на рассвете травы полны сока, а утопцы жмутся к мелководью.»',
+    titleEn: 'HEARTH CHRONICLE · DAWN',
+    lineEn: '“Warm embers hold village whispers: at dawn herbs brim with sap, and drowners hug the shallows.”',
+  },
+  dusk: {
+    titleRu: 'ХРОНИКА КОСТРА · СУМЕРКИ',
+    lineRu: '«Багровый закат будит волчий медальон: в сумерках контрудар режет глубже, а огни Збруча ярче.»',
+    titleEn: 'HEARTH CHRONICLE · DUSK',
+    lineEn: '“Crimson dusk wakes the wolf medallion: ripostes bite deeper now, and Zbruch’s braziers burn fierce.”',
+  },
+  night: {
+    titleRu: 'ХРОНИКА КОСТРА · ПОЛНОЧЬ',
+    lineRu: '«В глухую полночь тени сгущаются у кургана и западной заставы — держи серебро наготове и слушай знак Макоши.»',
+    titleEn: 'HEARTH CHRONICLE · MIDNIGHT',
+    lineEn: '“At midnight shadows gather round the barrow and ruined watchpost — keep Silver drawn and Makosh close.”',
+  },
+};
+
+const WISP_WHISPERS: Record<WispTopicId, { titleRu: string; lineRu: string; titleEn: string; lineEn: string }> = {
+  dam: {
+    titleRu: 'ШЁПОТ МАВКИ · ЗАПРУДА',
+    lineRu: '«Подгнившие затворы держат чёрную воду Нави... Спусти запруду [E], и тайник под курганом откроется.»',
+    titleEn: 'WISP WHISPER · THE WEIR',
+    lineEn: '“Rotted sluice beams hold Nav’s dark water... Drain the dam [E] to bare the sunken barrow crypt.”',
+  },
+  barrow: {
+    titleRu: 'ШЁПОТ МАВКИ · КУРГАН',
+    lineRu: '«Три камня кургана поют в лад: зажги руны строго по порядку 1 → 2 → 3!»',
+    titleEn: 'WISP WHISPER · THE BARROW',
+    lineEn: '“Three barrow stones sing in measure: kindle the runes strictly in sequence 1 → 2 → 3!”',
+  },
+  chest: {
+    titleRu: 'ШЁПОТ МАВКИ · СУНДУК НАВИ',
+    lineRu: '«Узы сняты с проклятого сундука — открой его [E] и забери ведьминское серебро.»',
+    titleEn: 'WISP WHISPER · CURSED CHEST',
+    lineEn: '“The seals have fallen from the cursed chest — claim its silver and bog herbs [E].”',
+  },
+  perun_circle: {
+    titleRu: 'ШЁПОТ МАВКИ · КРУГ ПЕРУНА',
+    lineRu: '«На восточной поляне камни помнят грозовой обет Перуна. Здесь даже сталь звенит молнией.»',
+    titleEn: 'WISP WHISPER · PERUN’S CIRCLE',
+    lineEn: '“On the eastern glade, ancient monoliths still hum with Perun’s storm-vow.”',
+  },
+  watchpost: {
+    titleRu: 'ШЁПОТ МАВКИ · ЗАСТАВА',
+    lineRu: '«Разбитый частокол на западе хранит следы беглых разбойников — береги спину от засад упырей.»',
+    titleEn: 'WISP WHISPER · WATCHPOST',
+    lineEn: '“The shattered western palisade marks old brigand trails — watch the gloom for prowling upyrs.”',
+  },
+};
+
+export function getLocalizedCampfireChronicle(
+  tod: 'dawn' | 'dusk' | 'night',
+  lang: LanguageCode,
+): { title: string; line: string } {
+  const c = CAMPFIRE_CHRONICLES[tod];
+  const isRu = lang === 'ru' || lang === 'uk';
+  return {
+    title: isRu ? c.titleRu : c.titleEn,
+    line: isRu ? c.lineRu : c.lineEn,
+  };
+}
+
+export function getLocalizedWispWhisper(
+  topic: WispTopicId,
+  lang: LanguageCode,
+): { title: string; line: string } {
+  const w = WISP_WHISPERS[topic];
+  const isRu = lang === 'ru' || lang === 'uk';
+  return {
+    title: isRu ? w.titleRu : w.titleEn,
+    line: isRu ? w.lineRu : w.lineEn,
+  };
+}
+

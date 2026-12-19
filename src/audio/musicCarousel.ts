@@ -96,6 +96,25 @@ export function getTrackDisplaySituation(track: MusicTrackMeta, lang: LanguageCo
 const HUSHED_MUSIC_SCALE = 0.45;
 const CROSSFADE_DURATION_MS = 2500;
 
+export interface MusicCarouselOptions {
+  shuffle?: boolean;
+  randomFn?: () => number;
+}
+
+function buildTrackOrder(count: number, shuffle: boolean, randomFn: () => number): number[] {
+  const order = Array.from({ length: count }, (_, i) => i);
+  if (!shuffle || count <= 1) return order;
+  for (let i = count - 1; i > 0; i--) {
+    const raw = randomFn();
+    const clamped = Number.isFinite(raw) ? Math.min(0.9999999, Math.max(0, raw)) : 0;
+    const j = Math.floor(clamped * (i + 1));
+    const tmp = order[i];
+    order[i] = order[j];
+    order[j] = tmp;
+  }
+  return order;
+}
+
 export class MusicCarouselPlayer {
   private deckA: HTMLAudioElement | null = null;
   private deckB: HTMLAudioElement | null = null;
@@ -104,6 +123,8 @@ export class MusicCarouselPlayer {
   private fadeInGain = 1;
   private crossfadeTimer: number | null = null;
   private autoCrossfading = false;
+  private playOrder: number[] = [];
+  private orderCursor = 0;
   private currentIndex = 0;
   private isPlaying = false;
   private wantAutoStart = true;
@@ -114,7 +135,13 @@ export class MusicCarouselPlayer {
   private listeners = new Set<(state: MusicCarouselState) => void>();
   private manifestLoaded = false;
 
-  constructor() {
+  constructor(options: MusicCarouselOptions = {}) {
+    const shuffle = options.shuffle ?? true;
+    const randomFn = options.randomFn ?? Math.random;
+    this.playOrder = buildTrackOrder(MUSIC_TRACKS.length, shuffle, randomFn);
+    this.orderCursor = 0;
+    this.currentIndex = this.playOrder[0] ?? 0;
+
     if (typeof window !== 'undefined' && typeof Audio !== 'undefined') {
       const makeDeck = (slot: 'A' | 'B') => {
         const el = new Audio();
@@ -151,6 +178,10 @@ export class MusicCarouselPlayer {
     }
   }
 
+  getPlayOrder(): readonly number[] {
+    return this.playOrder;
+  }
+
   private getActiveDeck(): HTMLAudioElement | null {
     return this.activeDeckSlot === 'A' ? this.deckA : this.deckB;
   }
@@ -176,6 +207,10 @@ export class MusicCarouselPlayer {
       }
       this.availableFiles = avail;
       this.availableCount = count;
+      if (count > 0 && !avail[MUSIC_TRACKS[this.currentIndex].file]) {
+        this.orderCursor = this.findFirstAvailableSlot(this.orderCursor, 1);
+        this.currentIndex = this.playOrder[this.orderCursor] ?? this.currentIndex;
+      }
       this.emit();
       if (this.wantAutoStart && count > 0) {
         this.tryStartCurrent(false);
@@ -256,24 +291,26 @@ export class MusicCarouselPlayer {
     }
   }
 
-  private findFirstAvailableFrom(startIdx: number, step = 1): number {
-    for (let i = 0; i < MUSIC_TRACKS.length; i++) {
-      const idx = (startIdx + i * step + MUSIC_TRACKS.length * 4) % MUSIC_TRACKS.length;
-      if (this.availableFiles[MUSIC_TRACKS[idx].file]) {
-        return idx;
+  private findFirstAvailableSlot(startCursor: number, step = 1): number {
+    const len = this.playOrder.length || MUSIC_TRACKS.length;
+    for (let i = 0; i < len; i++) {
+      const slot = (((startCursor + i * step) % len) + len) % len;
+      const trackIdx = this.playOrder[slot] ?? slot;
+      if (this.availableFiles[MUSIC_TRACKS[trackIdx].file]) {
+        return slot;
       }
     }
-    return startIdx;
+    return ((startCursor % len) + len) % len;
   }
 
   private tryStartCurrent(crossfade = true): void {
     const curActive = this.getActiveDeck();
     if (!curActive || this.availableCount === 0) return;
 
-    const targetIdx = this.availableFiles[MUSIC_TRACKS[this.currentIndex].file]
-      ? this.currentIndex
-      : this.findFirstAvailableFrom(this.currentIndex, 1);
-    this.currentIndex = targetIdx;
+    if (!this.availableFiles[MUSIC_TRACKS[this.currentIndex].file]) {
+      this.orderCursor = this.findFirstAvailableSlot(this.orderCursor, 1);
+      this.currentIndex = this.playOrder[this.orderCursor] ?? this.currentIndex;
+    }
     const track = MUSIC_TRACKS[this.currentIndex];
     const src = `/music/${encodeURIComponent(track.file)}`;
 
@@ -342,7 +379,12 @@ export class MusicCarouselPlayer {
 
   selectTrack(index: number): void {
     const len = MUSIC_TRACKS.length;
-    this.currentIndex = ((index % len) + len) % len;
+    const normalized = ((index % len) + len) % len;
+    this.currentIndex = normalized;
+    const slot = this.playOrder.indexOf(normalized);
+    if (slot >= 0) {
+      this.orderCursor = slot;
+    }
     this.wantAutoStart = true;
     this.emit();
     if (this.availableCount > 0 && this.availableFiles[MUSIC_TRACKS[this.currentIndex].file]) {
@@ -351,8 +393,10 @@ export class MusicCarouselPlayer {
   }
 
   next(): void {
-    const nextIdx = (this.currentIndex + 1) % MUSIC_TRACKS.length;
-    this.currentIndex = this.availableCount > 0 ? this.findFirstAvailableFrom(nextIdx, 1) : nextIdx;
+    const len = this.playOrder.length || MUSIC_TRACKS.length;
+    const nextSlot = (this.orderCursor + 1) % len;
+    this.orderCursor = this.availableCount > 0 ? this.findFirstAvailableSlot(nextSlot, 1) : nextSlot;
+    this.currentIndex = this.playOrder[this.orderCursor] ?? 0;
     this.wantAutoStart = true;
     this.emit();
     if (this.availableCount > 0) {
@@ -361,8 +405,10 @@ export class MusicCarouselPlayer {
   }
 
   prev(): void {
-    const prevIdx = (this.currentIndex - 1 + MUSIC_TRACKS.length) % MUSIC_TRACKS.length;
-    this.currentIndex = this.availableCount > 0 ? this.findFirstAvailableFrom(prevIdx, -1) : prevIdx;
+    const len = this.playOrder.length || MUSIC_TRACKS.length;
+    const prevSlot = (this.orderCursor - 1 + len) % len;
+    this.orderCursor = this.availableCount > 0 ? this.findFirstAvailableSlot(prevSlot, -1) : prevSlot;
+    this.currentIndex = this.playOrder[this.orderCursor] ?? 0;
     this.wantAutoStart = true;
     this.emit();
     if (this.availableCount > 0) {

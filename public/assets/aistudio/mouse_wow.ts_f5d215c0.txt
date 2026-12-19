@@ -1,0 +1,283 @@
+import * as THREE from 'three';
+
+export interface WoWKeys {
+  forward: boolean;
+  backward: boolean;
+  left: boolean;
+  right: boolean;
+  strafeLeft: boolean;
+  strafeRight: boolean;
+}
+
+export interface WoWConfig {
+  moveSpeed: number;
+  backSpeedMultiplier: number;
+  strafeSpeedMultiplier: number;
+  turnSpeed: number;          // rad/s для A/D без ПКМ
+  cameraYawSpeed: number;
+  cameraPitchSpeed: number;
+  minPitch: number;
+  maxPitch: number;
+  minDistance: number;
+  maxDistance: number;
+  targetEyeOffsetY: number;
+  dampLambda: number;
+}
+
+export const DEFAULT_WOW_CONFIG: WoWConfig = {
+  moveSpeed: 7.2,
+  backSpeedMultiplier: 0.65,
+  strafeSpeedMultiplier: 0.85,
+  turnSpeed: 3.2,
+  cameraYawSpeed: 0.0045,
+  cameraPitchSpeed: 0.0038,
+  minPitch: 0.18,
+  maxPitch: 1.25,
+  minDistance: 2.5,
+  maxDistance: 14.0,
+  targetEyeOffsetY: 1.55,
+  dampLambda: 14,
+};
+
+export class WoWController {
+  private readonly camera: THREE.PerspectiveCamera;
+  private readonly canvas: HTMLCanvasElement;
+  private readonly cfg: WoWConfig;
+  private readonly getGroundHeight: (x: number, z: number) => number;
+
+  private active = true;
+  private isLeftMouseDown = false;
+  private isRightMouseDown = false;
+  private lastPointerX = 0;
+  private lastPointerY = 0;
+
+  private yaw = 0;
+  private pitch = 0.42;
+  private distance = 6.5;
+
+  private keys: WoWKeys = {
+    forward: false,
+    backward: false,
+    left: false,
+    right: false,
+    strafeLeft: false,
+    strafeRight: false,
+  };
+
+  private targetObj: THREE.Object3D | null = null;
+  private readonly tmpForward = new THREE.Vector3();
+  private readonly tmpRight = new THREE.Vector3();
+  private readonly tmpMove = new THREE.Vector3();
+  private readonly tmpTargetPos = new THREE.Vector3();
+  private readonly tmpDesiredCam = new THREE.Vector3();
+  private readonly tmpDesiredLook = new THREE.Vector3();
+  private readonly tmpQuat = new THREE.Quaternion();
+  private readonly up = new THREE.Vector3(0, 1, 0);
+
+  constructor(
+    camera: THREE.PerspectiveCamera,
+    canvas: HTMLCanvasElement,
+    getGroundHeight: (x: number, z: number) => number,
+    cfg: Partial<WoWConfig> = {}
+  ) {
+    this.camera = camera;
+    this.canvas = canvas;
+    this.getGroundHeight = getGroundHeight;
+    this.cfg = { ...DEFAULT_WOW_CONFIG, ...cfg };
+    this.bindEvents();
+  }
+
+  public setInputState(partial: Partial<WoWKeys>): void {
+    if (!this.active) return;
+    Object.assign(this.keys, partial);
+  }
+
+  public setTarget(target: THREE.Object3D | null): void {
+    this.targetObj = target;
+  }
+
+  public setControlsActive(active: boolean): void {
+    this.active = active;
+    if (!active) {
+      this.resetInputs();
+    }
+  }
+
+  public resetInputs(): void {
+    this.isLeftMouseDown = false;
+    this.isRightMouseDown = false;
+    this.keys = {
+      forward: false,
+      backward: false,
+      left: false,
+      right: false,
+      strafeLeft: false,
+      strafeRight: false,
+    };
+  }
+
+  public update(dt: number, playerMesh: THREE.Object3D): void {
+    const clampedDt = Math.min(dt, 0.05);
+
+    // 1. Векторы камеры на плоскости XZ
+    this.tmpForward.set(-Math.sin(this.yaw), 0, -Math.cos(this.yaw)).normalize();
+    this.tmpRight.crossVectors(this.tmpForward, this.up).normalize();
+
+    const autoRun = this.active && this.isLeftMouseDown && this.isRightMouseDown;
+    const moveForward = this.active && (this.keys.forward || autoRun);
+    const moveBackward = this.active && this.keys.backward && !autoRun;
+
+    // 2. Поворот и перемещение героя
+    if (this.active) {
+      if (this.targetObj) {
+        // Фиксация на цели: корпус смотрит на цель, A/D — орбитальный стрейф
+        this.targetObj.getWorldPosition(this.tmpTargetPos);
+        const dx = this.tmpTargetPos.x - playerMesh.position.x;
+        const dz = this.tmpTargetPos.z - playerMesh.position.z;
+        if (dx * dx + dz * dz > 1e-4) {
+          const desiredYaw = Math.atan2(dx, dz);
+          this.tmpQuat.setFromAxisAngle(this.up, desiredYaw);
+          playerMesh.quaternion.slerp(this.tmpQuat, 1 - Math.exp(-this.cfg.dampLambda * clampedDt));
+        }
+
+        const strafeDir = (this.keys.right || this.keys.strafeRight ? 1 : 0) -
+                          (this.keys.left || this.keys.strafeLeft ? 1 : 0);
+        const fwdDir = (moveForward ? 1 : 0) - (moveBackward ? 1 : 0);
+
+        this.tmpMove.set(0, 0, 0);
+        if (fwdDir !== 0) {
+          this.tmpMove.addScaledVector(this.tmpForward, fwdDir * this.cfg.moveSpeed);
+        }
+        if (strafeDir !== 0) {
+          this.tmpMove.addScaledVector(
+            this.tmpRight,
+            strafeDir * this.cfg.moveSpeed * this.cfg.strafeSpeedMultiplier
+          );
+        }
+      } else {
+        // Без цели: ПКМ синхронизирует курс с камерой; A/D без ПКМ — поворот без заноса
+        if (this.isRightMouseDown || autoRun) {
+          playerMesh.rotation.y = this.yaw;
+        } else {
+          const turnDir = (this.keys.left ? 1 : 0) - (this.keys.right ? 1 : 0);
+          if (turnDir !== 0) {
+            playerMesh.rotation.y += turnDir * this.cfg.turnSpeed * clampedDt;
+          }
+        }
+
+        const charForwardX = Math.sin(playerMesh.rotation.y);
+        const charForwardZ = Math.cos(playerMesh.rotation.y);
+        this.tmpMove.set(0, 0, 0);
+
+        if (moveForward) {
+          this.tmpMove.x += charForwardX * this.cfg.moveSpeed;
+          this.tmpMove.z += charForwardZ * this.cfg.moveSpeed;
+        }
+        if (moveBackward) {
+          this.tmpMove.x -= charForwardX * this.cfg.moveSpeed * this.cfg.backSpeedMultiplier;
+          this.tmpMove.z -= charForwardZ * this.cfg.moveSpeed * this.cfg.backSpeedMultiplier;
+        }
+
+        const strafeDir = (this.keys.strafeRight || (this.isRightMouseDown && this.keys.right) ? 1 : 0) -
+                          (this.keys.strafeLeft || (this.isRightMouseDown && this.keys.left) ? 1 : 0);
+        if (strafeDir !== 0) {
+          this.tmpMove.addScaledVector(
+            this.tmpRight,
+            strafeDir * this.cfg.moveSpeed * this.cfg.strafeSpeedMultiplier
+          );
+        }
+      }
+
+      playerMesh.position.x += this.tmpMove.x * clampedDt;
+      playerMesh.position.z += this.tmpMove.z * clampedDt;
+    }
+
+    // 3. Опора на рельеф
+    playerMesh.position.y = this.getGroundHeight(playerMesh.position.x, playerMesh.position.z);
+
+    // 4. Экспоненциальное демпфирование камеры
+    const horizDist = Math.cos(this.pitch) * this.distance;
+    const vertDist = Math.sin(this.pitch) * this.distance;
+
+    this.tmpDesiredLook.set(
+      playerMesh.position.x,
+      playerMesh.position.y + this.cfg.targetEyeOffsetY,
+      playerMesh.position.z
+    );
+    this.tmpDesiredCam.set(
+      this.tmpDesiredLook.x + Math.sin(this.yaw) * horizDist,
+      this.tmpDesiredLook.y + vertDist,
+      this.tmpDesiredLook.z + Math.cos(this.yaw) * horizDist
+    );
+
+    const alpha = 1 - Math.exp(-this.cfg.dampLambda * clampedDt);
+    this.camera.position.lerp(this.tmpDesiredCam, alpha);
+    this.camera.lookAt(this.tmpDesiredLook);
+  }
+
+  private onPointerDown = (e: PointerEvent): void => {
+    if (!this.active) return;
+    if (e.button === 0) this.isLeftMouseDown = true;
+    if (e.button === 2) this.isRightMouseDown = true;
+    this.lastPointerX = e.clientX;
+    this.lastPointerY = e.clientY;
+  };
+
+  private onPointerUp = (e: PointerEvent): void => {
+    if (e.button === 0) this.isLeftMouseDown = false;
+    if (e.button === 2) this.isRightMouseDown = false;
+  };
+
+  private onPointerMove = (e: PointerEvent): void => {
+    if (!this.active) return;
+    if (!this.isLeftMouseDown && !this.isRightMouseDown) return;
+
+    const dx = e.clientX - this.lastPointerX;
+    const dy = e.clientY - this.lastPointerY;
+    this.lastPointerX = e.clientX;
+    this.lastPointerY = e.clientY;
+
+    this.yaw -= dx * this.cfg.cameraYawSpeed;
+    this.pitch = THREE.MathUtils.clamp(
+      this.pitch + dy * this.cfg.cameraPitchSpeed,
+      this.cfg.minPitch,
+      this.cfg.maxPitch
+    );
+  };
+
+  private onWheel = (e: WheelEvent): void => {
+    if (!this.active) return;
+    e.preventDefault();
+    this.distance = THREE.MathUtils.clamp(
+      this.distance + Math.sign(e.deltaY) * 0.65,
+      this.cfg.minDistance,
+      this.cfg.maxDistance
+    );
+  };
+
+  private onContextMenu = (e: MouseEvent): void => {
+    e.preventDefault();
+  };
+
+  private onBlur = (): void => {
+    this.resetInputs();
+  };
+
+  private bindEvents(): void {
+    this.canvas.addEventListener('pointerdown', this.onPointerDown);
+    window.addEventListener('pointerup', this.onPointerUp);
+    window.addEventListener('pointermove', this.onPointerMove);
+    this.canvas.addEventListener('wheel', this.onWheel, { passive: false });
+    this.canvas.addEventListener('contextmenu', this.onContextMenu);
+    window.addEventListener('blur', this.onBlur);
+  }
+
+  public dispose(): void {
+    this.canvas.removeEventListener('pointerdown', this.onPointerDown);
+    window.removeEventListener('pointerup', this.onPointerUp);
+    window.removeEventListener('pointermove', this.onPointerMove);
+    this.canvas.removeEventListener('wheel', this.onWheel);
+    this.canvas.removeEventListener('contextmenu', this.onContextMenu);
+    window.removeEventListener('blur', this.onBlur);
+  }
+}

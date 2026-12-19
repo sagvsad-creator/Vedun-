@@ -1,0 +1,79 @@
+export type ObjectCategory =
+  | 'living_enemy'
+  | 'living_fauna'
+  | 'living_npc'
+  | 'plant_tree'
+  | 'plant_ground'
+  | 'stone_terrain'
+  | 'water'
+  | 'structure'
+  | 'light_ritual'
+  | 'prop_inanimate';
+
+export type GenLayer = 'L1_ANCHOR' | 'L2_NEST' | 'L3_BG';
+export type UpgradeStage = 'V1_BLOCKOUT' | 'V2_POLISH' | 'V3_INTERACTIVE';
+
+export interface WorldObjectSpec {
+  id: string;
+  nameRu: string;
+  category: ObjectCategory;
+  layer: GenLayer;
+  biomes: Array<'outskirts' | 'deep_woods' | 'kurgan_bog' | 'road'>;
+  renderMode: 'instanced' | 'pooled_rig' | 'composite_group' | 'shader_plane' | 'fx';
+  stage: UpgradeStage;
+  collision: 'none' | 'cylinder' | 'box' | 'destructible';
+  sensesHighlight: boolean;
+  tuningNotes: string;
+}
+
+export const WORLD_CATALOG: WorldObjectSpec[] = [
+  // Живое — нечисть и боссы
+  { id: 'enemy_ghoul', nameRu: 'Упырь', category: 'living_enemy', layer: 'L2_NEST', biomes: ['outskirts', 'kurgan_bog'], renderMode: 'pooled_rig', stage: 'V2_POLISH', collision: 'cylinder', sensesHighlight: true, tuningNotes: 'Слабость: серебро + огонь; телеграф рывка' },
+  { id: 'enemy_wolf_pack', nameRu: 'Лесной волк (стая)', category: 'living_enemy', layer: 'L2_NEST', biomes: ['deep_woods', 'road'], renderMode: 'pooled_rig', stage: 'V1_BLOCKOUT', collision: 'cylinder', sensesHighlight: true, tuningNotes: 'Разбегаются от знака огня' },
+  { id: 'enemy_leshy', nameRu: 'Леший', category: 'living_enemy', layer: 'L1_ANCHOR', biomes: ['deep_woods'], renderMode: 'pooled_rig', stage: 'V2_POLISH', collision: 'cylinder', sensesHighlight: true, tuningNotes: 'Силуэт рогов/коры, корни на арене' },
+  { id: 'enemy_vodyanik', nameRu: 'Водяник', category: 'living_enemy', layer: 'L2_NEST', biomes: ['kurgan_bog', 'outskirts'], renderMode: 'pooled_rig', stage: 'V1_BLOCKOUT', collision: 'cylinder', sensesHighlight: true, tuningNotes: 'Уязвим на суше после знака грома' },
+  { id: 'enemy_mavka', nameRu: 'Мавка', category: 'living_enemy', layer: 'L2_NEST', biomes: ['deep_woods'], renderMode: 'pooled_rig', stage: 'V1_BLOCKOUT', collision: 'cylinder', sensesHighlight: true, tuningNotes: 'Механика взгляда и ответа на ритуал' },
+  { id: 'enemy_perina_bird', nameRu: 'Птица-перина', category: 'living_enemy', layer: 'L2_NEST', biomes: ['deep_woods'], renderMode: 'pooled_rig', stage: 'V1_BLOCKOUT', collision: 'cylinder', sensesHighlight: true, tuningNotes: 'Уносит предметы, сбивается огнём' },
+  { id: 'enemy_fox_law', nameRu: 'Лиса-закон', category: 'living_enemy', layer: 'L1_ANCHOR', biomes: ['outskirts', 'deep_woods', 'kurgan_bog'], renderMode: 'pooled_rig', stage: 'V1_BLOCKOUT', collision: 'cylinder', sensesHighlight: true, tuningNotes: 'Торг вместо прямого убийства' },
+  { id: 'boss_dobrynya_nav', nameRu: 'Хозяин Нави / Курган', category: 'living_enemy', layer: 'L1_ANCHOR', biomes: ['kurgan_bog'], renderMode: 'pooled_rig', stage: 'V1_BLOCKOUT', collision: 'cylinder', sensesHighlight: true, tuningNotes: 'Фазовые разрушения мостков и укрытий' },
+
+  // Живое — зверьё-фон
+  { id: 'fauna_deer', nameRu: 'Олень', category: 'living_fauna', layer: 'L3_BG', biomes: ['deep_woods', 'outskirts'], renderMode: 'pooled_rig', stage: 'V1_BLOCKOUT', collision: 'cylinder', sensesHighlight: true, tuningNotes: 'Убегает по ветру' },
+  { id: 'fauna_boar', nameRu: 'Кабан', category: 'living_fauna', layer: 'L2_NEST', biomes: ['outskirts', 'deep_woods'], renderMode: 'pooled_rig', stage: 'V1_BLOCKOUT', collision: 'cylinder', sensesHighlight: true, tuningNotes: 'Мини-охота, мясо для отваров' },
+  { id: 'fauna_hare', nameRu: 'Заяц', category: 'living_fauna', layer: 'L3_BG', biomes: ['outskirts', 'road'], renderMode: 'pooled_rig', stage: 'V1_BLOCKOUT', collision: 'none', sensesHighlight: false, tuningNotes: 'Спавн валидатором плотности' },
+  { id: 'fauna_crows', nameRu: 'Вороны у падали', category: 'living_fauna', layer: 'L2_NEST', biomes: ['outskirts', 'deep_woods', 'kurgan_bog'], renderMode: 'fx', stage: 'V2_POLISH', collision: 'none', sensesHighlight: true, tuningNotes: 'Маркер гнёзд windfall/blighted_grove' },
+
+  // Живое — NPC
+  { id: 'npc_miroslav', nameRu: 'Староста Мирослав', category: 'living_npc', layer: 'L1_ANCHOR', biomes: ['outskirts'], renderMode: 'composite_group', stage: 'V2_POLISH', collision: 'cylinder', sensesHighlight: false, tuningNotes: 'Днём у хаты, ночью дверь заперта' },
+  { id: 'npc_zorjana', nameRu: 'Знахарка Зоряна', category: 'living_npc', layer: 'L1_ANCHOR', biomes: ['outskirts'], renderMode: 'composite_group', stage: 'V2_POLISH', collision: 'cylinder', sensesHighlight: false, tuningNotes: 'Алхимия, подсказки за память' },
+  { id: 'npc_doroga', nameRu: 'Кузнец Дорога', category: 'living_npc', layer: 'L1_ANCHOR', biomes: ['outskirts'], renderMode: 'composite_group', stage: 'V1_BLOCKOUT', collision: 'cylinder', sensesHighlight: false, tuningNotes: 'Ковка и трофейные приметы' },
+  { id: 'npc_wanderer', nameRu: 'Странник', category: 'living_npc', layer: 'L2_NEST', biomes: ['road', 'outskirts'], renderMode: 'composite_group', stage: 'V1_BLOCKOUT', collision: 'cylinder', sensesHighlight: false, tuningNotes: 'Пул слухов, смена облика' },
+  { id: 'npc_villager_ambient', nameRu: 'Жители-фон (рыбак/дровосек)', category: 'living_npc', layer: 'L3_BG', biomes: ['outskirts', 'road'], renderMode: 'pooled_rig', stage: 'V1_BLOCKOUT', collision: 'cylinder', sensesHighlight: false, tuningNotes: 'Реплики-слухи по фазе суток' },
+
+  // Растения
+  { id: 'tree_pine_3var', nameRu: 'Ель/сосна (3 силуэта)', category: 'plant_tree', layer: 'L3_BG', biomes: ['deep_woods', 'outskirts', 'road'], renderMode: 'instanced', stage: 'V2_POLISH', collision: 'cylinder', sensesHighlight: false, tuningNotes: 'Кластеры 5–25, наклон до 8°, коридор у дороги' },
+  { id: 'tree_birch_dead', nameRu: 'Мёртвая берёза', category: 'plant_tree', layer: 'L3_BG', biomes: ['kurgan_bog', 'deep_woods'], renderMode: 'instanced', stage: 'V2_POLISH', collision: 'cylinder', sensesHighlight: false, tuningNotes: 'Силуэты топей и арены' },
+  { id: 'tree_alder_willow', nameRu: 'Ольха / ива', category: 'plant_tree', layer: 'L3_BG', biomes: ['outskirts', 'kurgan_bog'], renderMode: 'instanced', stage: 'V1_BLOCKOUT', collision: 'cylinder', sensesHighlight: false, tuningNotes: 'Вдоль бродов и луж' },
+  { id: 'tree_stump_hollow', nameRu: 'Пень / дупло-улей', category: 'plant_tree', layer: 'L2_NEST', biomes: ['deep_woods', 'outskirts'], renderMode: 'instanced', stage: 'V1_BLOCKOUT', collision: 'cylinder', sensesHighlight: true, tuningNotes: 'Ресурс мёда/воска' },
+  { id: 'flora_reed_moss', nameRu: 'Камыш, мох, папоротник, травы', category: 'plant_ground', layer: 'L3_BG', biomes: ['outskirts', 'deep_woods', 'kurgan_bog'], renderMode: 'instanced', stage: 'V2_POLISH', collision: 'none', sensesHighlight: true, tuningNotes: 'Сбор трав, матовый PBR без пластика' },
+
+  // Камни и рельеф
+  { id: 'rock_slate_cluster', nameRu: 'Кластер сланца/валунов', category: 'stone_terrain', layer: 'L3_BG', biomes: ['outskirts', 'deep_woods', 'kurgan_bog'], renderMode: 'instanced', stage: 'V2_POLISH', collision: 'box', sensesHighlight: false, tuningNotes: 'Scale 0.8–1.3, опора на groundHeightAt' },
+  { id: 'idol_zbruch', nameRu: 'Четырёхгранный идол', category: 'stone_terrain', layer: 'L1_ANCHOR', biomes: ['deep_woods', 'outskirts'], renderMode: 'composite_group', stage: 'V2_POLISH', collision: 'cylinder', sensesHighlight: true, tuningNotes: 'Резьба, ритуалы, лампады' },
+  { id: 'stone_boundary_rune', nameRu: 'Межевой камень с рунами', category: 'stone_terrain', layer: 'L2_NEST', biomes: ['road', 'kurgan_bog'], renderMode: 'composite_group', stage: 'V1_BLOCKOUT', collision: 'cylinder', sensesHighlight: true, tuningNotes: 'Ориентир и граница' },
+
+  // Вода
+  { id: 'water_puddle', nameRu: 'Лужи мокрой грязи', category: 'water', layer: 'L3_BG', biomes: ['outskirts', 'road'], renderMode: 'shader_plane', stage: 'V2_POLISH', collision: 'none', sensesHighlight: false, tuningNotes: 'Low roughness для отражения костров/знаков' },
+  { id: 'water_ford_bog', nameRu: 'Брод / топь по колено', category: 'water', layer: 'L2_NEST', biomes: ['outskirts', 'kurgan_bog'], renderMode: 'shader_plane', stage: 'V2_POLISH', collision: 'none', sensesHighlight: true, tuningNotes: '3 уровня высоты на арене' },
+
+  // Строения и укрытия
+  { id: 'bldg_hut_log', nameRu: 'Изба срубная', category: 'structure', layer: 'L1_ANCHOR', biomes: ['outskirts'], renderMode: 'composite_group', stage: 'V2_POLISH', collision: 'box', sensesHighlight: false, tuningNotes: 'Дым из трубы, свет окон по фазам суток' },
+  { id: 'bldg_yaga_hut', nameRu: 'Избушка на курьих ножках', category: 'structure', layer: 'L1_ANCHOR', biomes: ['deep_woods'], renderMode: 'composite_group', stage: 'V1_BLOCKOUT', collision: 'box', sensesHighlight: true, tuningNotes: 'Силуэт на горизонте и якорь Акта II' },
+  { id: 'bldg_drowned_hut', nameRu: 'Полузатопленная изба', category: 'structure', layer: 'L2_NEST', biomes: ['kurgan_bog'], renderMode: 'composite_group', stage: 'V1_BLOCKOUT', collision: 'box', sensesHighlight: true, tuningNotes: 'Лут и обрывок сказки' },
+  { id: 'prop_cover_destructible', nameRu: 'Лодка / стог / плетень', category: 'structure', layer: 'L2_NEST', biomes: ['outskirts', 'kurgan_bog'], renderMode: 'destructible' as unknown as 'composite_group', stage: 'V1_BLOCKOUT', collision: 'destructible', sensesHighlight: true, tuningNotes: 'Тактические укрытия на арене' },
+
+  // Свет и неживое
+  { id: 'fx_campfire', nameRu: 'Костёр / сохранение', category: 'light_ritual', layer: 'L1_ANCHOR', biomes: ['outskirts', 'deep_woods', 'kurgan_bog'], renderMode: 'fx', stage: 'V2_POLISH', collision: 'cylinder', sensesHighlight: true, tuningNotes: 'Янтарный акцент, смена фазы суток' },
+  { id: 'prop_notice_board', nameRu: 'Доска заказов', category: 'prop_inanimate', layer: 'L1_ANCHOR', biomes: ['outskirts'], renderMode: 'composite_group', stage: 'V2_POLISH', collision: 'box', sensesHighlight: true, tuningNotes: 'Выдача контрактов' },
+  { id: 'clue_tale_trace', nameRu: 'След сказки (пух/тесто/воск)', category: 'prop_inanimate', layer: 'L2_NEST', biomes: ['outskirts', 'deep_woods', 'kurgan_bog'], renderMode: 'fx', stage: 'V2_POLISH', collision: 'none', sensesHighlight: true, tuningNotes: 'Ведёт по маршруту контракта' },
+];

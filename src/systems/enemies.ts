@@ -3,7 +3,8 @@ import type { SeededRng } from '../core/rng';
 import enemiesTuning from '../data/enemiesTuning.json';
 import signsTuning from '../data/signsTuning.json';
 import { computeBladeDamage, type CombatState, type EnemyGenus } from './combat';
-import { getSignPowerMultiplier, type SignsState } from './signs';
+import type { ProceduralContract, SlavicBeastKind } from './contractGen';
+import type { SignsState } from './signs';
 
 export type EnemyKind = 'drowner' | 'upyr' | 'bandit' | 'leshy';
 export type EnemyAiPhase = 'idle' | 'chase' | 'flank' | 'windup' | 'active' | 'recovery' | 'staggered' | 'dying';
@@ -34,6 +35,7 @@ export interface EnemyEntity {
   telegraphProgress: number;
   flankSign: number;
   hasBlockedFront: boolean;
+  guardStrain?: number;
   bossPhase2: boolean;
   koFade: number;
   respawnTimer: number;
@@ -47,6 +49,9 @@ export interface EnemyEntity {
   nonHostile?: boolean;
   pacified?: boolean;
   isBarrowBoss?: boolean;
+  contractId?: string;
+  contractBeastKind?: SlavicBeastKind;
+  immuneToMelee?: boolean;
 }
 
 export interface EnemyStepEvents {
@@ -54,6 +59,10 @@ export interface EnemyStepEvents {
   hitsOnHero: { damage: number; x: number; z: number; heavy: boolean }[];
   killed: { id: string; kind: EnemyKind; x: number; z: number; silver: number; isBoss: boolean }[];
   bossPhase2Triggered: { x: number; z: number } | null;
+}
+
+export function createEnemyStepEvents(): EnemyStepEvents {
+  return { telegraphed: [], hitsOnHero: [], killed: [], bossPhase2Triggered: null };
 }
 
 function makeEnemy(
@@ -94,6 +103,7 @@ function makeEnemy(
     telegraphProgress: 0,
     flankSign: id.endsWith('1') ? -1 : 1,
     hasBlockedFront: kind === 'bandit',
+    guardStrain: 0,
     bossPhase2: false,
     koFade: 1,
     respawnTimer: 0,
@@ -119,6 +129,10 @@ export function createInitialEnemies(
     makeEnemy('drowner_2', 'drowner', 7.9, -6.5, -2.1, difficulty, heightAt),
     makeEnemy('bandit_1', 'bandit', -8.6, 5.2, 1.1, difficulty, heightAt),
     makeEnemy('leshy_boss', 'leshy', 5.4, -13.5, -0.42, difficulty, heightAt),
+    makeEnemy('drowner_outer_e', 'drowner', 24.5, -8.5, -1.7, difficulty, heightAt),
+    makeEnemy('upyr_outer_w', 'upyr', -25.0, 10.5, 1.3, difficulty, heightAt),
+    makeEnemy('bandit_outer_n', 'bandit', -15.5, -31.5, 0.5, difficulty, heightAt),
+    makeEnemy('drowner_outer_se', 'drowner', 30.0, 18.0, -2.4, difficulty, heightAt),
   ];
 }
 
@@ -132,7 +146,7 @@ export function spawnEndlessWave(
   const count = Math.min(6, 3 + waveIndex);
   for (let i = 0; i < count; i++) {
     const angle = rng.range(0, Math.PI * 2);
-    const rad = rng.range(11, 18);
+    const rad = rng.range(14, 30);
     const x = Math.cos(angle) * rad;
     const z = Math.sin(angle) * rad - 4;
     const roll = rng.next();
@@ -163,6 +177,70 @@ export function spawnBarrowGuardian(
   return e;
 }
 
+export function spawnContractLairBeasts(
+  contract: ProceduralContract,
+  difficulty: DifficultyId,
+  heightAt: (x: number, z: number) => number,
+): EnemyEntity[] {
+  const tierScale = 1 + Math.max(0, contract.tier - 1) * 0.28;
+  const kind = contract.beastKind;
+  const lx = contract.lairX;
+  const lz = contract.lairZ;
+  const out: EnemyEntity[] = [];
+
+  const makeBeast = (suffix: string, baseKind: EnemyKind, ox: number, oz: number, hpMult: number, silverBonus: number): EnemyEntity => {
+    const e = makeEnemy(`ct_${contract.id}_${suffix}`, baseKind, lx + ox, lz + oz, Math.atan2(-ox, -oz), difficulty, heightAt);
+    e.maxHp = Math.round(e.maxHp * hpMult * tierScale);
+    e.hp = e.maxHp;
+    e.silverDrop = Math.round((e.silverDrop + silverBonus) * tierScale);
+    e.contractId = contract.id;
+    e.contractBeastKind = kind;
+    e.phase = 'chase';
+    return e;
+  };
+
+  if (kind === 'upyr') {
+    out.push(makeBeast('alpha', 'upyr', 0, 0, 1.45, 25));
+  } else if (kind === 'forest_wolf') {
+    out.push(makeBeast('alpha', 'upyr', -1.8, 0.8, 1.25, 20));
+    out.push(makeBeast('mate', 'upyr', 2.0, -1.2, 0.9, 12));
+  } else if (kind === 'vodyanoy') {
+    out.push(makeBeast('sire', 'drowner', 0, 0, 1.6, 30));
+  } else if (kind === 'mavka') {
+    const m = makeBeast('veil', 'drowner', 0.4, -0.5, 1.35, 24);
+    m.hasBlockedFront = true;
+    out.push(m);
+  } else if (kind === 'feather_flock') {
+    out.push(makeBeast('g1', 'upyr', -2.1, -1.0, 0.85, 15));
+    out.push(makeBeast('g2', 'drowner', 2.1, 1.0, 0.85, 15));
+  } else {
+    // fox_law bailiff / guard
+    const f = makeBeast('bailiff', 'bandit', 0, 0, 1.4, 28);
+    f.hasBlockedFront = true;
+    out.push(f);
+  }
+  return out;
+}
+
+export function spawnBarrowEchoGuardian(
+  difficulty: DifficultyId,
+  heightAt: (x: number, z: number) => number,
+): EnemyEntity {
+  const e = makeEnemy('barrow_echo_guard', 'upyr', -85.5, -108.8, 0.55, difficulty, heightAt);
+  const diff = enemiesTuning.difficulty[difficulty];
+  const cfg = enemiesTuning.archetypes.upyr;
+  const maxHp = Math.round(cfg.maxHp * 2.1 * diff.hpMult);
+  e.isBoss = true;
+  e.isBarrowBoss = true;
+  e.immuneToMelee = true;
+  e.hp = maxHp;
+  e.maxHp = maxHp;
+  e.silverDrop = 140;
+  e.telegraphRadius = 2.8;
+  e.phase = 'idle';
+  return e;
+}
+
 export function stepEnemies(
   enemies: EnemyEntity[],
   heroX: number,
@@ -173,12 +251,37 @@ export function stepEnemies(
   heightAt: (x: number, z: number) => number,
   combat: CombatState,
   signs: SignsState,
-  shrineBuffTimer: number,
+  _shrineBuffTimer: number,
   arenaRadius: number,
   endlessMode: boolean,
+  outEvents?: EnemyStepEvents,
 ): EnemyStepEvents {
-  const events: EnemyStepEvents = { telegraphed: [], hitsOnHero: [], killed: [], bossPhase2Triggered: null };
+  const events: EnemyStepEvents = outEvents ?? createEnemyStepEvents();
+  if (outEvents) {
+    outEvents.telegraphed.length = 0;
+    outEvents.hitsOnHero.length = 0;
+    outEvents.killed.length = 0;
+    outEvents.bossPhase2Triggered = null;
+  }
   const diff = enemiesTuning.difficulty[difficulty];
+  const invDt = 1 / Math.max(1e-4, dt);
+  const maxArenaR = arenaRadius - 1.2;
+  const maxArenaRSq = maxArenaR * maxArenaR;
+  const exp8 = Math.exp(-8 * dt);
+  const calmTurnBlend = 1 - Math.exp(-4.0 * dt);
+  const exp7 = Math.exp(-7 * dt);
+  const exp9 = Math.exp(-9 * dt);
+  const patrolTurnBlend = 1 - Math.exp(-5.5 * dt);
+  const patrolVelBlend = 1 - Math.exp(-6 * dt);
+  const decelBoss = Math.exp(-4.5 * dt);
+  const decelNorm = Math.exp(-8.5 * dt);
+  const turnBlendBoss = 1 - Math.exp(-4.8 * dt);
+  const turnBlendNorm = 1 - Math.exp(-7.8 * dt);
+  const inertiaBlendBoss = 1 - Math.exp(-4.2 * dt);
+  const inertiaBlendNorm = 1 - Math.exp(-9.5 * dt);
+  const navAggroBonus = combat.navMark > 60 ? 2.5 : 0;
+  const trapCount = signs.traps.length;
+  let cachedHeroGroundY: number | null = null;
 
   // Count currently committed attackers against token budget
   let activeTokens = 0;
@@ -197,8 +300,8 @@ export function stepEnemies(
     if (e.pacified) {
       e.phase = 'idle';
       e.koFade = Math.max(0, e.koFade - dt * 1.4);
-      e.vx *= Math.exp(-8 * dt);
-      e.vz *= Math.exp(-8 * dt);
+      e.vx *= exp8;
+      e.vz *= exp8;
       e.moveSpeed = 0;
       continue;
     }
@@ -225,17 +328,17 @@ export function stepEnemies(
 
     if (e.nonHostile) {
       e.phase = 'idle';
-      e.vx *= Math.exp(-8 * dt);
-      e.vz *= Math.exp(-8 * dt);
+      e.vx *= exp8;
+      e.vz *= exp8;
       e.moveSpeed = 0;
       const dxCalm = heroX - e.x;
       const dzCalm = heroZ - e.z;
-      if (Math.hypot(dxCalm, dzCalm) <= 8.0) {
+      if (dxCalm * dxCalm + dzCalm * dzCalm <= 64.0) {
         const calmYaw = Math.atan2(dxCalm, dzCalm);
         let yDiff = (calmYaw - e.yaw) % (Math.PI * 2);
         if (yDiff > Math.PI) yDiff -= Math.PI * 2;
         if (yDiff < -Math.PI) yDiff += Math.PI * 2;
-        e.yaw += yDiff * (1 - Math.exp(-4.0 * dt));
+        e.yaw += yDiff * calmTurnBlend;
       }
       continue;
     }
@@ -260,10 +363,11 @@ export function stepEnemies(
 
     // Mara frost traps
     let trapped = false;
-    for (let tIdx = 0; tIdx < signs.traps.length; tIdx++) {
+    for (let tIdx = 0; tIdx < trapCount; tIdx++) {
       const trap = signs.traps[tIdx];
-      const td = Math.hypot(e.x - trap.x, e.z - trap.z);
-      if (td <= trap.radius) {
+      const tdx = e.x - trap.x;
+      const tdz = e.z - trap.z;
+      if (tdx * tdx + tdz * tdz <= trap.radius * trap.radius) {
         trapped = true;
         e.slowTimer = Math.max(e.slowTimer, 0.35);
         e.vulnerableTimer = Math.max(e.vulnerableTimer, 0.35);
@@ -294,18 +398,12 @@ export function stepEnemies(
       events.bossPhase2Triggered = { x: e.x, z: e.z };
     }
 
-    const cfg = enemiesTuning.archetypes[e.kind];
-    const dx = heroX - e.x;
-    const dz = heroZ - e.z;
-    const dist = Math.hypot(dx, dz);
-    const targetYaw = Math.atan2(dx, dz);
-
     if (e.phase === 'staggered') {
       e.phaseTimer -= dt;
       e.x += e.vx * dt;
       e.z += e.vz * dt;
-      e.vx *= Math.exp(-7 * dt);
-      e.vz *= Math.exp(-7 * dt);
+      e.vx *= exp7;
+      e.vz *= exp7;
       e.y = heightAt(e.x, e.z);
       if (e.phaseTimer <= 0) {
         e.phase = 'chase';
@@ -313,7 +411,12 @@ export function stepEnemies(
       continue;
     }
 
+    const cfg = enemiesTuning.archetypes[e.kind];
+
     if (e.phase === 'windup') {
+      const dx = heroX - e.x;
+      const dz = heroZ - e.z;
+      const targetYaw = Math.atan2(dx, dz);
       e.phaseTimer -= dt;
       const totalWindup = cfg.windup * diff.telegraphScale * (e.bossPhase2 ? 0.85 : 1);
       e.telegraphProgress = Math.min(1, 1 - e.phaseTimer / Math.max(0.1, totalWindup));
@@ -322,17 +425,27 @@ export function stepEnemies(
         e.phase = 'active';
         e.phaseTimer = cfg.active;
         // Lunging enemies commit forward toward the telegraph point
-        const lungeDist = e.kind === 'upyr' ? 1.85 : e.kind === 'leshy' ? 1.25 : 0.95;
-        if (dist > 0.25) {
-          e.vx = (dx / dist) * (lungeDist / Math.max(0.08, cfg.active));
-          e.vz = (dz / dist) * (lungeDist / Math.max(0.08, cfg.active));
+        const distSq = dx * dx + dz * dz;
+        if (distSq > 0.0625) {
+          const dist = Math.sqrt(distSq);
+          const lungeDist = e.kind === 'upyr' ? 1.85 : e.kind === 'leshy' ? 1.25 : 0.95;
+          const lungeInvActive = lungeDist / Math.max(0.08, cfg.active);
+          e.vx = (dx / dist) * lungeInvActive;
+          e.vz = (dz / dist) * lungeInvActive;
         }
         // Check hit on hero against telegraph circle (and vertical jump height!)
-        const hitDist = Math.hypot(heroX - e.telegraphX, heroZ - e.telegraphZ);
-        const heroAirClears = heroY - heightAt(heroX, heroZ) > (e.isBoss ? 1.15 : 0.72);
-        if (hitDist <= e.telegraphRadius + 0.45 && !heroAirClears) {
-          const dmg = Math.round(cfg.damage * diff.dmgMult * (e.bossPhase2 ? 1.2 : 1));
-          events.hitsOnHero.push({ damage: dmg, x: e.x, z: e.z, heavy: e.isBoss });
+        const hdx = heroX - e.telegraphX;
+        const hdz = heroZ - e.telegraphZ;
+        const hitReach = e.telegraphRadius + 0.45;
+        if (hdx * hdx + hdz * hdz <= hitReach * hitReach) {
+          if (cachedHeroGroundY === null) {
+            cachedHeroGroundY = heightAt(heroX, heroZ);
+          }
+          const heroAirClears = heroY - cachedHeroGroundY > (e.isBoss ? 1.15 : 0.72);
+          if (!heroAirClears) {
+            const dmg = Math.round(cfg.damage * diff.dmgMult * (e.bossPhase2 ? 1.2 : 1));
+            events.hitsOnHero.push({ damage: dmg, x: e.x, z: e.z, heavy: e.isBoss });
+          }
         }
       }
       continue;
@@ -342,8 +455,8 @@ export function stepEnemies(
       e.phaseTimer -= dt;
       e.x += e.vx * dt;
       e.z += e.vz * dt;
-      e.vx *= Math.exp(-9 * dt);
-      e.vz *= Math.exp(-9 * dt);
+      e.vx *= exp9;
+      e.vz *= exp9;
       e.y = heightAt(e.x, e.z);
       if (e.phaseTimer <= 0) {
         e.phase = 'recovery';
@@ -365,54 +478,65 @@ export function stepEnemies(
     // Idle vs Aggro / Archetype movement policies with smooth inertia, turn-in-place & stride-sync
     const prevEx = e.x;
     const prevEz = e.z;
-    const aggroR = cfg.aggroRange + (combat.navMark > 60 ? 2.5 : 0);
-    if (dist > aggroR) {
+    const dx = heroX - e.x;
+    const dz = heroZ - e.z;
+    const distSq = dx * dx + dz * dz;
+    const aggroR = cfg.aggroRange + navAggroBonus;
+    if (distSq > aggroR * aggroR) {
       e.phase = 'idle';
       const hx = e.homeX - e.x;
       const hz = e.homeZ - e.z;
-      const hd = Math.hypot(hx, hz);
-      if (hd > 1.8) {
+      const hdSq = hx * hx + hz * hz;
+      if (hdSq > 3.24) {
+        const hd = Math.sqrt(hdSq);
         const patrolYaw = Math.atan2(hx, hz);
         let yDiff = (patrolYaw - e.yaw) % (Math.PI * 2);
         if (yDiff > Math.PI) yDiff -= Math.PI * 2;
         if (yDiff < -Math.PI) yDiff += Math.PI * 2;
         e.turnDelta = yDiff;
         e.isTurningInPlace = Math.abs(yDiff) > Math.PI * 0.48;
-        e.yaw += yDiff * (1 - Math.exp(-5.5 * dt));
+        e.yaw += yDiff * patrolTurnBlend;
         const patrolSpd = e.isTurningInPlace ? 0.35 : 1.1;
-        e.vx += ((hx / hd) * patrolSpd - e.vx) * (1 - Math.exp(-6 * dt));
-        e.vz += ((hz / hd) * patrolSpd - e.vz) * (1 - Math.exp(-6 * dt));
+        e.vx += ((hx / hd) * patrolSpd - e.vx) * patrolVelBlend;
+        e.vz += ((hz / hd) * patrolSpd - e.vz) * patrolVelBlend;
       } else {
         e.turnDelta = 0;
         e.isTurningInPlace = false;
-        const decel = e.isBoss ? 4.5 : 8.5;
-        e.vx *= Math.exp(-decel * dt);
-        e.vz *= Math.exp(-decel * dt);
+        const decel = e.isBoss ? decelBoss : decelNorm;
+        e.vx *= decel;
+        e.vz *= decel;
       }
       e.x += e.vx * dt;
       e.z += e.vz * dt;
       e.y = heightAt(e.x, e.z);
-      const stepDist = Math.hypot(e.x - prevEx, e.z - prevEz);
-      e.moveSpeed = stepDist / Math.max(1e-4, dt);
+      const smx = e.x - prevEx;
+      const smz = e.z - prevEz;
+      const stepDist = smx === 0 && smz === 0 ? 0 : Math.sqrt(smx * smx + smz * smz);
+      e.moveSpeed = stepDist * invDt;
       e.stridePhase += stepDist * (e.isBoss ? 1.5 : 2.6) + (e.isTurningInPlace ? dt * 4.5 : 0);
       continue;
     }
 
+    const dist = Math.sqrt(distSq);
+    const targetYaw = Math.atan2(dx, dz);
+
     // Distinct policies per archetype with turn-in-place & momentum easing
-    const maxMoveSpeed = cfg.speed * diff.speedMult * slowMult;
+    const waterSpeedBonus = e.contractBeastKind === 'vodyanoy' && e.y <= -0.15 ? 1.28 : 1.0;
+    const panicSlow = e.contractBeastKind === 'forest_wolf' && e.burnTimer > 0 ? 0.62 : 1.0;
+    const maxMoveSpeed = cfg.speed * diff.speedMult * slowMult * waterSpeedBonus * panicSlow;
     let yawDiff = (targetYaw - e.yaw) % (Math.PI * 2);
     if (yawDiff > Math.PI) yawDiff -= Math.PI * 2;
     if (yawDiff < -Math.PI) yawDiff += Math.PI * 2;
     e.turnDelta = yawDiff;
     e.isTurningInPlace = Math.abs(yawDiff) > Math.PI * 0.5;
-    const turnRate = e.isBoss ? 4.8 : 7.8;
-    e.yaw += yawDiff * (1 - Math.exp(-turnRate * dt));
+    e.yaw += yawDiff * (e.isBoss ? turnBlendBoss : turnBlendNorm);
 
     let desiredVx = 0;
     let desiredVz = 0;
     if (dist > cfg.attackRange * 0.92) {
-      let dirX = dx / Math.max(0.01, dist);
-      let dirZ = dz / Math.max(0.01, dist);
+      const invSafeDist = 1 / Math.max(0.01, dist);
+      let dirX = dx * invSafeDist;
+      let dirZ = dz * invSafeDist;
       if (e.kind === 'drowner' && dist < 5.6) {
         e.phase = 'flank';
         const perpX = -dirZ * e.flankSign;
@@ -430,8 +554,9 @@ export function stepEnemies(
       activeTokens++;
       e.phase = 'windup';
       e.phaseTimer = cfg.windup * diff.telegraphScale * (e.bossPhase2 ? 0.85 : 1);
-      e.telegraphX = e.x + Math.sin(targetYaw) * Math.min(1.8, dist * 0.75);
-      e.telegraphZ = e.z + Math.cos(targetYaw) * Math.min(1.8, dist * 0.75);
+      const tStep = Math.min(1.8, dist * 0.75);
+      e.telegraphX = e.x + Math.sin(targetYaw) * tStep;
+      e.telegraphZ = e.z + Math.cos(targetYaw) * tStep;
       e.telegraphProgress = 0;
       e.vx *= 0.4;
       e.vz *= 0.4;
@@ -440,38 +565,33 @@ export function stepEnemies(
     } else {
       // Orbit calmly while waiting for attack token
       e.phase = 'flank';
-      const perpX = -(dz / Math.max(0.01, dist)) * e.flankSign;
-      const perpZ = (dx / Math.max(0.01, dist)) * e.flankSign;
+      const invSafeDist = 1 / Math.max(0.01, dist);
+      const perpX = -(dz * invSafeDist) * e.flankSign;
+      const perpZ = (dx * invSafeDist) * e.flankSign;
       desiredVx = perpX * maxMoveSpeed * 0.65;
       desiredVz = perpZ * maxMoveSpeed * 0.65;
     }
 
-    const inertiaRate = e.isBoss ? 4.2 : 9.5;
-    const blend = 1 - Math.exp(-inertiaRate * dt);
+    const blend = e.isBoss ? inertiaBlendBoss : inertiaBlendNorm;
     e.vx += (desiredVx - e.vx) * blend;
     e.vz += (desiredVz - e.vz) * blend;
     e.x += e.vx * dt;
     e.z += e.vz * dt;
 
-    const r = Math.hypot(e.x, e.z);
-    if (r > arenaRadius - 1.2) {
-      const s = (arenaRadius - 1.2) / r;
+    const rSq = e.x * e.x + e.z * e.z;
+    if (rSq > maxArenaRSq) {
+      const s = maxArenaR / Math.sqrt(rSq);
       e.x *= s;
       e.z *= s;
     }
     e.y = heightAt(e.x, e.z);
-    const stepMoved = Math.hypot(e.x - prevEx, e.z - prevEz);
-    e.moveSpeed = stepMoved / Math.max(1e-4, dt);
+    const smx = e.x - prevEx;
+    const smz = e.z - prevEz;
+    const stepMoved = smx === 0 && smz === 0 ? 0 : Math.sqrt(smx * smx + smz * smz);
+    e.moveSpeed = stepMoved * invDt;
     e.stridePhase += stepMoved * (e.isBoss ? 1.45 : 2.75) + (e.isTurningInPlace ? dt * 4.8 : 0);
   }
 
-  // Apply Hero Sword active hitbox hits
-  if (combat.attackPhase === 'active') {
-    const forwardX = Math.sin(Math.PI); // placeholder overridden by caller yaw; instead pass reach check via helper below
-    void forwardX;
-  }
-
-  void getSignPowerMultiplier(combat.navMark, shrineBuffTimer);
   return events;
 }
 
@@ -486,10 +606,32 @@ export function resolveHeroMeleeHits(
   heavy: boolean,
   leshyWardActive = false,
 ): {
-  hits: { id: string; x: number; z: number; damage: number; crit: boolean; genus: EnemyGenus; blocked: boolean; finisher: boolean }[];
+  hits: {
+    id: string;
+    x: number;
+    z: number;
+    damage: number;
+    crit: boolean;
+    genus: EnemyGenus;
+    blocked: boolean;
+    guardBroken?: boolean;
+    finisher: boolean;
+    immuneMelee?: boolean;
+  }[];
   kills: { id: string; kind: EnemyKind; x: number; z: number; silver: number; isBoss: boolean }[];
 } {
-  const hits: { id: string; x: number; z: number; damage: number; crit: boolean; genus: EnemyGenus; blocked: boolean; finisher: boolean }[] = [];
+  const hits: {
+    id: string;
+    x: number;
+    z: number;
+    damage: number;
+    crit: boolean;
+    genus: EnemyGenus;
+    blocked: boolean;
+    guardBroken?: boolean;
+    finisher: boolean;
+    immuneMelee?: boolean;
+  }[] = [];
   const kills: { id: string; kind: EnemyKind; x: number; z: number; silver: number; isBoss: boolean }[] = [];
 
   const hx = Math.sin(heroYaw);
@@ -504,29 +646,65 @@ export function resolveHeroMeleeHits(
 
     const dx = e.x - heroX;
     const dz = e.z - heroZ;
-    const dist = Math.hypot(dx, dz);
+    const distSq = dx * dx + dz * dz;
     const maxReach = effectiveReach + (e.isBoss ? 0.95 : 0.45);
-    if (dist > maxReach) continue;
+    if (distSq > maxReach * maxReach) continue;
 
+    const dist = Math.sqrt(distSq);
     const dot = dist > 1e-4 ? (dx / dist) * hx + (dz / dist) * hz : 1;
     if (dot < (heavy || isFinisher ? -0.15 : 0.12) && dist > 1.25) continue;
 
     combat.swingHitIds.add(e.id);
 
-    // Marauder blocks frontal light hits unless staggered, finisher, or exposed
-    if (e.kind === 'bandit' && e.hasBlockedFront && !heavy && !isFinisher && e.vulnerableTimer <= 0 && e.phase !== 'staggered') {
+    // Barrow Bottom / Stove spirit echoes deflect steel & silver until Signs break the seal
+    if (e.immuneToMelee) {
       e.hitFlashTimer = 0.08;
-      e.vx = (dx / Math.max(0.1, dist)) * 2.2;
-      e.vz = (dz / Math.max(0.1, dist)) * 2.2;
-      hits.push({ id: e.id, x: e.x, z: e.z, damage: 0, crit: false, genus: e.genus, blocked: true, finisher: false });
+      e.nonHostile = false;
+      hits.push({
+        id: e.id,
+        x: e.x,
+        z: e.z,
+        damage: 0,
+        crit: false,
+        genus: e.genus,
+        blocked: true,
+        finisher: false,
+        immuneMelee: true,
+      });
       continue;
+    }
+
+    // Marauder or veiled Mavka blocks frontal light hits unless strained, heavy, finisher, or exposed
+    let brokeGuardNow = false;
+    if ((e.kind === 'bandit' || e.contractBeastKind === 'mavka') && e.hasBlockedFront && !heavy && !isFinisher && e.vulnerableTimer <= 0 && e.phase !== 'staggered') {
+      e.guardStrain = (e.guardStrain ?? 0) + 1;
+      if (e.guardStrain < 2) {
+        e.hitFlashTimer = 0.08;
+        e.vx = (dx / Math.max(0.1, dist)) * 2.2;
+        e.vz = (dz / Math.max(0.1, dist)) * 2.2;
+        hits.push({ id: e.id, x: e.x, z: e.z, damage: 0, crit: false, genus: e.genus, blocked: true, finisher: false });
+        continue;
+      }
+      brokeGuardNow = true;
+      e.guardStrain = 0;
+      e.hasBlockedFront = false;
+      e.vulnerableTimer = Math.max(e.vulnerableTimer, 2.8);
     }
 
     const isVuln = e.vulnerableTimer > 0 || e.phase === 'windup' || e.phase === 'recovery';
     const counterReady = combat.counterBuffTimer > 0;
-    const res = computeBladeDamage(effectiveBase, combat.blade, combat.bladeTier, e.genus, combat.activeOil, isVuln, counterReady);
+    const res = computeBladeDamage(
+      brokeGuardNow ? Math.round(effectiveBase * 0.7) : effectiveBase,
+      combat.blade,
+      combat.bladeTier,
+      e.genus,
+      combat.activeOil,
+      isVuln,
+      counterReady,
+    );
     const wardMult = e.isBoss && leshyWardActive ? 0.72 : 1.0;
-    const finalDmg = Math.max(1, Math.round(res.damage * wardMult));
+    const dryVodyanoyMult = e.contractBeastKind === 'vodyanoy' && e.y > -0.15 ? 1.35 : 1.0;
+    const finalDmg = Math.max(1, Math.round(res.damage * wardMult * dryVodyanoyMult));
     if (counterReady) {
       combat.counterBuffTimer = 0;
     }
@@ -541,13 +719,17 @@ export function resolveHeroMeleeHits(
     e.hp = Math.max(0, e.hp - finalDmg);
     e.nonHostile = false;
     e.hitFlashTimer = 0.11;
-    const push = heavy || counterReady || isFinisher ? 6.4 : 3.2;
+    const push = heavy || counterReady || isFinisher || brokeGuardNow ? 6.4 : 3.2;
     e.vx = (dx / Math.max(0.1, dist)) * push;
     e.vz = (dz / Math.max(0.1, dist)) * push;
-    if (heavy || counterReady || isFinisher || !e.isBoss) {
-      if (heavy || counterReady || isFinisher) e.hasBlockedFront = false;
+    if (heavy || counterReady || isFinisher || brokeGuardNow || !e.isBoss) {
+      if (heavy || counterReady || isFinisher) {
+        if (e.hasBlockedFront) brokeGuardNow = true;
+        e.hasBlockedFront = false;
+        e.guardStrain = 0;
+      }
       e.phase = 'staggered';
-      e.phaseTimer = heavy || counterReady ? 0.45 : isFinisher ? 0.34 : 0.22;
+      e.phaseTimer = brokeGuardNow ? 0.72 : heavy || counterReady ? 0.45 : isFinisher ? 0.34 : 0.22;
       e.telegraphProgress = 0;
     }
 
@@ -559,6 +741,7 @@ export function resolveHeroMeleeHits(
       crit: res.crit || isFinisher,
       genus: e.genus,
       blocked: false,
+      guardBroken: brokeGuardNow || undefined,
       finisher: isFinisher,
     });
     if (e.hp <= 0) {
@@ -569,6 +752,51 @@ export function resolveHeroMeleeHits(
   return { hits, kills };
 }
 
+export function triggerParryShockwave(
+  enemies: EnemyEntity[],
+  heroX: number,
+  heroZ: number,
+  radius = 4.6,
+  baseDamage = 18,
+): {
+  hits: { id: string; x: number; z: number; damage: number; guardBroken: boolean }[];
+  kills: { id: string; kind: EnemyKind; x: number; z: number; silver: number; isBoss: boolean }[];
+} {
+  const hits: { id: string; x: number; z: number; damage: number; guardBroken: boolean }[] = [];
+  const kills: { id: string; kind: EnemyKind; x: number; z: number; silver: number; isBoss: boolean }[] = [];
+  const radiusSq = radius * radius;
+  for (let i = 0; i < enemies.length; i++) {
+    const e = enemies[i];
+    if (e.hp <= 0 || e.nonHostile) continue;
+    const dx = e.x - heroX;
+    const dz = e.z - heroZ;
+    const distSq = dx * dx + dz * dz;
+    if (distSq > radiusSq) continue;
+    const dist = Math.sqrt(distSq);
+
+    const brokeGuard = e.hasBlockedFront;
+    e.hasBlockedFront = false;
+    e.guardStrain = 0;
+    e.vulnerableTimer = Math.max(e.vulnerableTimer, 2.0);
+    e.hitFlashTimer = 0.14;
+    if (!e.isBoss || e.phase === 'windup') {
+      e.phase = 'staggered';
+      e.phaseTimer = Math.max(e.phaseTimer, e.isBoss ? 0.55 : 0.85);
+      e.telegraphProgress = 0;
+    }
+    const push = e.isBoss ? 3.2 : 6.8;
+    e.vx = (dx / Math.max(0.1, dist)) * push;
+    e.vz = (dz / Math.max(0.1, dist)) * push;
+    const dmg = Math.max(1, Math.round(baseDamage * (brokeGuard ? 1.25 : 1.0)));
+    e.hp = Math.max(0, e.hp - dmg);
+    hits.push({ id: e.id, x: e.x, z: e.z, damage: dmg, guardBroken: brokeGuard });
+    if (e.hp <= 0) {
+      kills.push({ id: e.id, kind: e.kind, x: e.x, z: e.z, silver: e.silverDrop, isBoss: e.isBoss });
+    }
+  }
+  return { hits, kills };
+}
+
 export function revealWeaknessesInRadius(
   enemies: EnemyEntity[],
   heroX: number,
@@ -576,10 +804,13 @@ export function revealWeaknessesInRadius(
   radius = 7.5,
 ): number {
   let exposed = 0;
+  const radiusSq = radius * radius;
   for (let i = 0; i < enemies.length; i++) {
     const e = enemies[i];
     if (e.hp <= 0) continue;
-    if (Math.hypot(e.x - heroX, e.z - heroZ) <= radius) {
+    const dx = e.x - heroX;
+    const dz = e.z - heroZ;
+    if (dx * dx + dz * dz <= radiusSq) {
       e.vulnerableTimer = Math.max(e.vulnerableTimer, 4.5);
       e.hasBlockedFront = false;
       exposed++;
@@ -596,8 +827,8 @@ export function spawnNightStalker(
   heightAt: (x: number, z: number) => number,
 ): boolean {
   if (enemies.some((e) => e.id.startsWith('stalker_') && e.hp > 0)) return false;
-  const sx = Math.max(-18, Math.min(18, heroX - 6.5));
-  const sz = Math.max(-20, Math.min(10, heroZ - 7.5));
+  const sx = Math.max(-58, Math.min(58, heroX - 6.5));
+  const sz = Math.max(-58, Math.min(58, heroZ - 7.5));
   const stalker = makeEnemy(`stalker_${Date.now() % 10000}`, 'upyr', sx, sz, Math.atan2(heroX - sx, heroZ - sz), difficulty, heightAt);
   stalker.maxHp = Math.round(stalker.maxHp * 1.25);
   stalker.hp = stalker.maxHp;
@@ -612,12 +843,17 @@ export function detectPerfectEvade(
   heroX: number,
   heroZ: number,
 ): boolean {
+  const bodySq = 4.2 * 4.2;
   for (let i = 0; i < enemies.length; i++) {
     const e = enemies[i];
     if (e.hp <= 0 || e.phase !== 'windup') continue;
-    const d = Math.hypot(e.x - heroX, e.z - heroZ);
-    const dt = Math.hypot(e.telegraphX - heroX, e.telegraphZ - heroZ);
-    if (d <= 4.2 || dt <= e.telegraphRadius + 1.1) {
+    const dx = e.x - heroX;
+    const dz = e.z - heroZ;
+    if (dx * dx + dz * dz <= bodySq) return true;
+    const tdx = e.telegraphX - heroX;
+    const tdz = e.telegraphZ - heroZ;
+    const teleReach = e.telegraphRadius + 1.1;
+    if (tdx * tdx + tdz * tdz <= teleReach * teleReach) {
       return true;
     }
   }
@@ -645,16 +881,35 @@ export function pickNextTargetEnemy(
   currentId: string | null,
   cycle = false,
 ): EnemyEntity | null {
+  const maxDistSq = 18 * 18;
+  if (!cycle || !currentId) {
+    let bestEnemy: EnemyEntity | null = null;
+    let bestDistSq = maxDistSq;
+    for (let i = 0; i < enemies.length; i++) {
+      const e = enemies[i];
+      if (e.hp <= 0) continue;
+      const dx = e.x - heroX;
+      const dz = e.z - heroZ;
+      const dSq = dx * dx + dz * dz;
+      if (dSq <= bestDistSq) {
+        bestDistSq = dSq;
+        bestEnemy = e;
+      }
+    }
+    return bestEnemy;
+  }
+
   const alive: { e: EnemyEntity; d: number }[] = [];
   for (let i = 0; i < enemies.length; i++) {
     const e = enemies[i];
     if (e.hp <= 0) continue;
-    const d = Math.hypot(e.x - heroX, e.z - heroZ);
-    if (d <= 18) alive.push({ e, d });
+    const dx = e.x - heroX;
+    const dz = e.z - heroZ;
+    const dSq = dx * dx + dz * dz;
+    if (dSq <= maxDistSq) alive.push({ e, d: dSq });
   }
   if (alive.length === 0) return null;
   alive.sort((a, b) => a.d - b.d);
-  if (!cycle || !currentId) return alive[0].e;
   const idx = alive.findIndex((item) => item.e.id === currentId);
   if (idx === -1) return alive[0].e;
   return alive[(idx + 1) % alive.length].e;
@@ -676,43 +931,58 @@ export function resolveSignImpactOnEnemies(
   const kills: { id: string; kind: EnemyKind; x: number; z: number; silver: number; isBoss: boolean }[] = [];
   const hx = Math.sin(heroYaw);
   const hz = Math.cos(heroYaw);
+  const svarogRangeSq = signsTuning.svarog.range * signsTuning.svarog.range;
+  const velesRadiusSq = signsTuning.veles.radius * signsTuning.veles.radius;
 
   for (let i = 0; i < enemies.length; i++) {
     const e = enemies[i];
     if (e.hp <= 0) continue;
     const dx = e.x - heroX;
     const dz = e.z - heroZ;
-    const dist = Math.hypot(dx, dz);
+    const distSq = dx * dx + dz * dz;
 
     if (sign === 'svarog') {
-      const dot = dist > 1e-4 ? (dx / dist) * hx + (dz / dist) * hz : 1;
-      if (dist <= signsTuning.svarog.range && dot >= signsTuning.svarog.arcCos) {
+      if (distSq <= svarogRangeSq) {
+        const dist = Math.sqrt(distSq);
+        const dot = dist > 1e-4 ? (dx / dist) * hx + (dz / dist) * hz : 1;
+        if (dot >= signsTuning.svarog.arcCos) {
         const wardMult = e.isBoss && leshyWardActive ? 0.72 : 1.0;
-        const dryBarkMult = e.kind === 'leshy' ? 1.5 : 1.0;
-        const dmg = Math.max(1, Math.round(signsTuning.svarog.damage * powerMult * dryBarkMult * wardMult));
+        const beastFireMult =
+          e.kind === 'leshy' || e.contractBeastKind === 'upyr' || e.contractBeastKind === 'mavka' ? 1.5 : 1.0;
+        const dmg = Math.max(1, Math.round(signsTuning.svarog.damage * powerMult * beastFireMult * wardMult));
         e.hp = Math.max(0, e.hp - dmg);
         e.nonHostile = false;
-        e.burnTimer = signsTuning.svarog.burnDuration * (e.kind === 'leshy' ? 1.35 : 1.0);
+        e.hasBlockedFront = false;
+        e.burnTimer = signsTuning.svarog.burnDuration * (e.kind === 'leshy' || e.contractBeastKind === 'upyr' ? 1.35 : 1.0);
         e.burnDps = signsTuning.svarog.burnDps * powerMult * wardMult;
-        e.vulnerableTimer = Math.max(e.vulnerableTimer, 2.2);
+        if (e.contractBeastKind === 'forest_wolf') {
+          e.slowTimer = Math.max(e.slowTimer, 2.5);
+        }
+        e.vulnerableTimer = Math.max(e.vulnerableTimer, e.contractBeastKind === 'mavka' ? 3.5 : 2.2);
         e.hitFlashTimer = 0.14;
-        hits.push({ id: e.id, x: e.x, z: e.z, damage: dmg, crit: e.isBoss, genus: e.genus });
+        hits.push({ id: e.id, x: e.x, z: e.z, damage: dmg, crit: e.isBoss || beastFireMult > 1, genus: e.genus });
+        }
       }
     } else if (sign === 'veles') {
-      if (dist <= signsTuning.veles.radius) {
+      if (distSq <= velesRadiusSq) {
+        const dist = Math.sqrt(distSq);
         const wardMult = e.isBoss && leshyWardActive ? 0.72 : 1.0;
-        const dmg = Math.max(1, Math.round(signsTuning.veles.damage * powerMult * wardMult));
+        const flockMult = e.contractBeastKind === 'feather_flock' ? 1.55 : 1.0;
+        const dmg = Math.max(1, Math.round(signsTuning.veles.damage * powerMult * flockMult * wardMult));
         e.hp = Math.max(0, e.hp - dmg);
         e.nonHostile = false;
         e.phase = 'staggered';
         e.phaseTimer = signsTuning.veles.staggerDuration;
         e.hasBlockedFront = false;
-        e.vulnerableTimer = Math.max(e.vulnerableTimer, e.kind === 'bandit' ? 1.8 : 0.85);
+        e.vulnerableTimer = Math.max(
+          e.vulnerableTimer,
+          e.kind === 'bandit' || e.contractBeastKind === 'mavka' ? 2.4 : 0.85,
+        );
         e.telegraphProgress = 0;
         e.vx = (dx / Math.max(0.1, dist)) * signsTuning.veles.knockback;
         e.vz = (dz / Math.max(0.1, dist)) * signsTuning.veles.knockback;
         e.hitFlashTimer = 0.12;
-        hits.push({ id: e.id, x: e.x, z: e.z, damage: dmg, crit: false, genus: e.genus });
+        hits.push({ id: e.id, x: e.x, z: e.z, damage: dmg, crit: flockMult > 1, genus: e.genus });
       }
     }
 

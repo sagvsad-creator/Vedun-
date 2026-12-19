@@ -12,7 +12,7 @@
   "maxStamina": 100,
   "staminaRegen": 28,
   "turnSpeed": 13.5,
-  "arenaRadius": 30,
+  "arenaRadius": 220,
   "cameraDistance": 6.4,
   "cameraHeight": 2.65,
   "cameraTargetY": 1.35,

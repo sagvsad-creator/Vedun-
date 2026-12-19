@@ -22,6 +22,13 @@ const SLASH_SEGMENTS = 14;
 const WATER_RIPPLE_POOL = 10;
 const _dummy = new THREE.Object3D();
 const _tmpColor = new THREE.Color();
+const SLASH_TAPER_LUT = new Float32Array(SLASH_SEGMENTS + 1);
+const SLASH_FADE_LUT = new Float32Array(SLASH_SEGMENTS + 1);
+for (let s = 0; s <= SLASH_SEGMENTS; s++) {
+  const u = s / SLASH_SEGMENTS;
+  SLASH_TAPER_LUT[s] = Math.sin(u * Math.PI * 0.85) * 0.65 + u * 0.35;
+  SLASH_FADE_LUT[s] = Math.pow(u, 1.35);
+}
 
 interface WaterRippleSlot {
   mesh: THREE.Mesh;
@@ -47,7 +54,9 @@ export class VfxPool {
   private readonly senseDome: THREE.Mesh;
   private readonly senseDomeMat: THREE.MeshBasicMaterial;
   private readonly telegraphRings: THREE.Mesh[] = [];
+  private readonly telegraphMats: THREE.MeshBasicMaterial[] = [];
   private readonly staggerRings: THREE.Mesh[] = [];
+  private readonly staggerMats: THREE.MeshBasicMaterial[] = [];
   private readonly maraRings: THREE.Mesh[] = [];
   private readonly waterRipples: WaterRippleSlot[] = [];
   private readonly targetRing: THREE.Mesh;
@@ -62,6 +71,10 @@ export class VfxPool {
   private readonly perunGeo: THREE.BufferGeometry;
   private readonly perunPosAttr: THREE.BufferAttribute;
   private readonly perunMat: THREE.LineBasicMaterial;
+  private readonly perunForkBolt: THREE.Line;
+  private readonly perunForkGeo: THREE.BufferGeometry;
+  private readonly perunForkPosAttr: THREE.BufferAttribute;
+  private readonly perunForkMat: THREE.LineBasicMaterial;
   private readonly riposteRing: THREE.Mesh;
   private readonly riposteRingMat: THREE.MeshBasicMaterial;
   private readonly geometries: THREE.BufferGeometry[] = [];
@@ -77,6 +90,10 @@ export class VfxPool {
   private nextSlot = 0;
   private nextRippleSlot = 0;
   private particlesDirty = false;
+  private colorsDirty = false;
+  private prevTelegraphCount = 0;
+  private prevStaggerCount = 0;
+  private prevMaraCount = 0;
 
   constructor() {
     for (let i = 0; i < MAX_PARTICLES; i++) {
@@ -110,6 +127,7 @@ export class VfxPool {
     this.materials.push(pMat);
     this.instMesh = new THREE.InstancedMesh(pGeo, pMat, MAX_PARTICLES);
     this.instMesh.frustumCulled = false;
+    this.instMesh.visible = false;
     this.instMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
     for (let i = 0; i < MAX_PARTICLES; i++) {
       _dummy.position.set(0, -100, 0);
@@ -118,6 +136,8 @@ export class VfxPool {
       this.instMesh.setMatrixAt(i, _dummy.matrix);
       this.instMesh.setColorAt(i, _tmpColor.setRGB(1, 0.7, 0.3));
     }
+    this.instMesh.instanceMatrix.needsUpdate = true;
+    if (this.instMesh.instanceColor) this.instMesh.instanceColor.needsUpdate = true;
     this.group.add(this.instMesh);
 
     // Dynamic Multi-Segment Tapered Sword Ribbon Slash Trail
@@ -171,9 +191,11 @@ export class VfxPool {
     this.makoshShell.visible = false;
     this.group.add(this.makoshShell);
 
-    // Veles Radial Shockwave Ring
+    // Veles Radial Shockwave Ring + Inner Harmonic Ring
     const velesGeo = new THREE.RingGeometry(0.7, 1.0, 28);
     velesGeo.rotateX(-Math.PI / 2);
+    const velesInnerGeo = new THREE.RingGeometry(0.38, 0.5, 24);
+    velesInnerGeo.rotateX(-Math.PI / 2);
     this.velesRingMat = new THREE.MeshBasicMaterial({
       color: 0x72e2f8,
       transparent: true,
@@ -181,9 +203,10 @@ export class VfxPool {
       depthWrite: false,
       side: THREE.DoubleSide,
     });
-    this.geometries.push(velesGeo);
+    this.geometries.push(velesGeo, velesInnerGeo);
     this.materials.push(this.velesRingMat);
     this.velesRing = new THREE.Mesh(velesGeo, this.velesRingMat);
+    this.velesRing.add(new THREE.Mesh(velesInnerGeo, this.velesRingMat));
     this.velesRing.visible = false;
     this.group.add(this.velesRing);
 
@@ -239,6 +262,7 @@ export class VfxPool {
       ring.visible = false;
       this.group.add(ring);
       this.telegraphRings.push(ring);
+      this.telegraphMats.push(m);
     }
 
     // Staggered enemy vulnerability rings (up to 4)
@@ -258,6 +282,7 @@ export class VfxPool {
       ring.visible = false;
       this.group.add(ring);
       this.staggerRings.push(ring);
+      this.staggerMats.push(m);
     }
 
     // Mara frost traps pool (up to 4)
@@ -285,7 +310,7 @@ export class VfxPool {
     this.targetRingMat = new THREE.MeshBasicMaterial({
       color: 0x9aa69e,
       transparent: true,
-      opacity: 0.28,
+      opacity: 0.26,
       depthWrite: false,
       side: THREE.DoubleSide,
     });
@@ -301,7 +326,7 @@ export class VfxPool {
     this.counterAuraMat = new THREE.MeshBasicMaterial({
       color: 0xa4b0a8,
       transparent: true,
-      opacity: 0.3,
+      opacity: 0.26,
       depthWrite: false,
       side: THREE.DoubleSide,
     });
@@ -328,9 +353,11 @@ export class VfxPool {
     this.whirlRing.visible = false;
     this.group.add(this.whirlRing);
 
-    // Nav Blood Ritual Crimson Ground Sigil
+    // Nav Blood Ritual Crimson Ground Sigil + Inner Ring
     const ritualGeo = new THREE.RingGeometry(0.72, 1.0, 32);
     ritualGeo.rotateX(-Math.PI / 2);
+    const ritualInnerGeo = new THREE.RingGeometry(0.42, 0.52, 20);
+    ritualInnerGeo.rotateX(-Math.PI / 2);
     this.ritualRingMat = new THREE.MeshBasicMaterial({
       color: 0xe8424a,
       transparent: true,
@@ -339,13 +366,14 @@ export class VfxPool {
       depthWrite: false,
       side: THREE.DoubleSide,
     });
-    this.geometries.push(ritualGeo);
+    this.geometries.push(ritualGeo, ritualInnerGeo);
     this.materials.push(this.ritualRingMat);
     this.ritualRing = new THREE.Mesh(ritualGeo, this.ritualRingMat);
+    this.ritualRing.add(new THREE.Mesh(ritualInnerGeo, this.ritualRingMat));
     this.ritualRing.visible = false;
     this.group.add(this.ritualRing);
 
-    // Perun Chain Lightning Jagged Bolt (up to 16 vertices)
+    // Perun Chain Lightning Jagged Bolt + Secondary Fork Branch (up to 16 vertices)
     const perunArr = new Float32Array(16 * 3);
     this.perunGeo = new THREE.BufferGeometry();
     this.perunPosAttr = new THREE.BufferAttribute(perunArr, 3);
@@ -358,16 +386,33 @@ export class VfxPool {
       opacity: 0,
       blending: THREE.AdditiveBlending,
     });
-    this.geometries.push(this.perunGeo);
-    this.materials.push(this.perunMat);
+    const perunForkArr = new Float32Array(8 * 3);
+    this.perunForkGeo = new THREE.BufferGeometry();
+    this.perunForkPosAttr = new THREE.BufferAttribute(perunForkArr, 3);
+    this.perunForkPosAttr.setUsage(THREE.DynamicDrawUsage);
+    this.perunForkGeo.setAttribute('position', this.perunForkPosAttr);
+    this.perunForkGeo.setDrawRange(0, 0);
+    this.perunForkMat = new THREE.LineBasicMaterial({
+      color: 0xdff6ff,
+      transparent: true,
+      opacity: 0,
+      blending: THREE.AdditiveBlending,
+    });
+    this.geometries.push(this.perunGeo, this.perunForkGeo);
+    this.materials.push(this.perunMat, this.perunForkMat);
     this.perunBolt = new THREE.Line(this.perunGeo, this.perunMat);
     this.perunBolt.frustumCulled = false;
     this.perunBolt.visible = false;
-    this.group.add(this.perunBolt);
+    this.perunForkBolt = new THREE.Line(this.perunForkGeo, this.perunForkMat);
+    this.perunForkBolt.frustumCulled = false;
+    this.perunForkBolt.visible = false;
+    this.group.add(this.perunBolt, this.perunForkBolt);
 
-    // Perfect-Evade Riposte Golden-Silver Halo Ring
+    // Perfect-Evade Riposte Golden-Silver Halo Ring + Inner Pulse Ring
     const ripGeo = new THREE.RingGeometry(0.65, 1.0, 32);
     ripGeo.rotateX(-Math.PI / 2);
+    const ripInnerGeo = new THREE.RingGeometry(0.36, 0.46, 24);
+    ripInnerGeo.rotateX(-Math.PI / 2);
     this.riposteRingMat = new THREE.MeshBasicMaterial({
       color: 0xf7d06b,
       transparent: true,
@@ -376,9 +421,10 @@ export class VfxPool {
       depthWrite: false,
       side: THREE.DoubleSide,
     });
-    this.geometries.push(ripGeo);
+    this.geometries.push(ripGeo, ripInnerGeo);
     this.materials.push(this.riposteRingMat);
     this.riposteRing = new THREE.Mesh(ripGeo, this.riposteRingMat);
+    this.riposteRing.add(new THREE.Mesh(ripInnerGeo, this.riposteRingMat));
     this.riposteRing.visible = false;
     this.group.add(this.riposteRing);
   }
@@ -398,10 +444,13 @@ export class VfxPool {
 
   spawnBurst(x: number, y: number, z: number, count: number, hexColor: number, speed = 4.2, size = 1.0): void {
     this.particlesDirty = true;
+    this.colorsDirty = true;
+    this.instMesh.visible = true;
     _tmpColor.setHex(hexColor);
     for (let i = 0; i < count; i++) {
-      const slot = this.particles[this.nextSlot];
-      this.nextSlot = (this.nextSlot + 1) % MAX_PARTICLES;
+      const slotIdx = this.nextSlot;
+      const slot = this.particles[slotIdx];
+      this.nextSlot = (slotIdx + 1) % MAX_PARTICLES;
       const angle = (i / Math.max(1, count)) * Math.PI * 2 + Math.random() * 0.6;
       const sp = speed * (0.45 + Math.random() * 0.75);
       slot.active = true;
@@ -417,6 +466,7 @@ export class VfxPool {
       slot.r = _tmpColor.r;
       slot.g = _tmpColor.g;
       slot.b = _tmpColor.b;
+      this.instMesh.setColorAt(slotIdx, _tmpColor);
     }
   }
 
@@ -504,6 +554,25 @@ export class VfxPool {
       }
       this.perunPosAttr.needsUpdate = true;
       this.perunGeo.setDrawRange(0, vertCount);
+      // Secondary jagged offshoot fork splitting mid-arc
+      if (vertCount >= 3) {
+        this.perunForkBolt.visible = true;
+        const forkArr = this.perunForkPosAttr.array as Float32Array;
+        const midIdx = Math.floor(vertCount / 2);
+        const mx = arr[midIdx * 3];
+        const my = arr[midIdx * 3 + 1];
+        const mz = arr[midIdx * 3 + 2];
+        const perpX = Math.cos(yaw) * 1.45;
+        const perpZ = -Math.sin(yaw) * 1.45;
+        for (let f = 0; f < 5; f++) {
+          const ft = f / 4;
+          forkArr[f * 3] = mx + perpX * ft + (Math.random() - 0.5) * 0.45 * ft;
+          forkArr[f * 3 + 1] = my - ft * 0.65 + (Math.random() - 0.5) * 0.25;
+          forkArr[f * 3 + 2] = mz + perpZ * ft + (Math.random() - 0.5) * 0.45 * ft;
+        }
+        this.perunForkPosAttr.needsUpdate = true;
+        this.perunForkGeo.setDrawRange(0, 5);
+      }
       for (let i = 1; i < pts.length; i++) {
         this.spawnBurst(pts[i][0], pts[i][1], pts[i][2], 14, 0x8be4ff, 5.4, 1.05);
       }
@@ -580,11 +649,10 @@ export class VfxPool {
       for (let s = 0; s <= SLASH_SEGMENTS; s++) {
         const u = s / SLASH_SEGMENTS;
         const angle = (u - 0.5) * sweepSpan * swingSign + sweepOffset;
-        const taper = Math.sin(u * Math.PI * 0.85) * 0.65 + u * 0.35;
-        const rOut = rInner + (rOuter - rInner) * taper;
-        const yOff = Math.sin(angle) * tilt;
+        const rOut = rInner + (rOuter - rInner) * SLASH_TAPER_LUT[s];
         const sinA = Math.sin(angle);
         const cosA = Math.cos(angle);
+        const yOff = sinA * tilt;
 
         const idxIn = s * 2 * 3;
         const idxOut = idxIn + 3;
@@ -596,7 +664,7 @@ export class VfxPool {
         pos[idxOut + 1] = yOff;
         pos[idxOut + 2] = cosA * rOut;
 
-        const fade = Math.pow(u, 1.35) * this.slashFade;
+        const fade = SLASH_FADE_LUT[s] * this.slashFade;
         col[idxIn] = _tmpColor.r * fade * 0.38;
         col[idxIn + 1] = _tmpColor.g * fade * 0.38;
         col[idxIn + 2] = _tmpColor.b * fade * 0.38;
@@ -676,11 +744,16 @@ export class VfxPool {
       if (this.ritualTimer <= 0) this.ritualRing.visible = false;
     }
 
-    // Update Perun jagged lightning bolt fade
+    // Update Perun jagged lightning bolt + fork fade
     if (this.perunTimer > 0) {
       this.perunTimer = Math.max(0, this.perunTimer - dt);
-      this.perunMat.opacity = Math.min(1, (this.perunTimer / 0.32) * 1.15);
-      if (this.perunTimer <= 0) this.perunBolt.visible = false;
+      const pAlpha = Math.min(1, (this.perunTimer / 0.32) * 1.15);
+      this.perunMat.opacity = pAlpha;
+      this.perunForkMat.opacity = pAlpha * 0.85;
+      if (this.perunTimer <= 0) {
+        this.perunBolt.visible = false;
+        this.perunForkBolt.visible = false;
+      }
     }
 
     // Update Perfect Evade Riposte shock halo
@@ -693,52 +766,55 @@ export class VfxPool {
     }
 
     // Telegraph rings — crimson windup turns amber-gold in active Parry/Riposte window (>= 0.55)
-    for (let i = 0; i < this.telegraphRings.length; i++) {
+    const tgCount = Math.min(telegraphs.length, this.telegraphRings.length);
+    for (let i = 0; i < tgCount; i++) {
       const ring = this.telegraphRings[i];
-      if (i < telegraphs.length) {
-        const tg = telegraphs[i];
-        const parryWindow = tg.progress >= 0.55;
-        ring.visible = true;
-        ring.position.set(tg.x, tg.y + 0.06, tg.z);
-        ring.scale.setScalar(tg.radius * (0.45 + 0.55 * tg.progress));
-        const mat = ring.material as THREE.MeshBasicMaterial;
-        mat.color.setHex(parryWindow ? 0xf2b44c : 0xd93036);
-        mat.opacity = parryWindow
-          ? 0.56 + Math.sin(elapsed * 24) * 0.16
-          : 0.35 + tg.progress * 0.45;
-      } else {
-        ring.visible = false;
-      }
+      const tg = telegraphs[i];
+      const parryWindow = tg.progress >= 0.55;
+      ring.visible = true;
+      ring.position.set(tg.x, tg.y + 0.06, tg.z);
+      ring.scale.setScalar(tg.radius * (0.45 + 0.55 * tg.progress));
+      const mat = this.telegraphMats[i];
+      mat.color.setHex(parryWindow ? 0xf2b44c : 0xd93036);
+      mat.opacity = parryWindow
+        ? 0.56 + Math.sin(elapsed * 24) * 0.16
+        : 0.35 + tg.progress * 0.45;
     }
+    for (let i = tgCount; i < this.prevTelegraphCount; i++) {
+      this.telegraphRings[i].visible = false;
+    }
+    this.prevTelegraphCount = tgCount;
 
     // Staggered enemy vulnerability rings
-    for (let i = 0; i < this.staggerRings.length; i++) {
+    const stCount = Math.min(staggers.length, this.staggerRings.length);
+    for (let i = 0; i < stCount; i++) {
       const ring = this.staggerRings[i];
-      if (i < staggers.length) {
-        const st = staggers[i];
-        ring.visible = true;
-        ring.position.set(st.x, st.y + 0.07, st.z);
-        ring.scale.setScalar(st.radius * (0.94 + Math.sin(elapsed * 9) * 0.08));
-        ring.rotation.z = -elapsed * 1.4;
-        (ring.material as THREE.MeshBasicMaterial).opacity = 0.52 + Math.sin(elapsed * 11) * 0.2;
-      } else {
-        ring.visible = false;
-      }
+      const st = staggers[i];
+      ring.visible = true;
+      ring.position.set(st.x, st.y + 0.07, st.z);
+      ring.scale.setScalar(st.radius * (0.94 + Math.sin(elapsed * 9) * 0.08));
+      ring.rotation.z = -elapsed * 1.4;
+      this.staggerMats[i].opacity = 0.52 + Math.sin(elapsed * 11) * 0.2;
     }
+    for (let i = stCount; i < this.prevStaggerCount; i++) {
+      this.staggerRings[i].visible = false;
+    }
+    this.prevStaggerCount = stCount;
 
     // Mara frost traps
-    for (let i = 0; i < this.maraRings.length; i++) {
+    const trCount = Math.min(traps.length, this.maraRings.length);
+    for (let i = 0; i < trCount; i++) {
       const ring = this.maraRings[i];
-      if (i < traps.length) {
-        const tr = traps[i];
-        ring.visible = true;
-        ring.position.set(tr.x, tr.y + 0.08, tr.z);
-        ring.scale.setScalar(tr.radius);
-        ring.rotation.z = elapsed * 0.9;
-      } else {
-        ring.visible = false;
-      }
+      const tr = traps[i];
+      ring.visible = true;
+      ring.position.set(tr.x, tr.y + 0.08, tr.z);
+      ring.scale.setScalar(tr.radius);
+      ring.rotation.z = elapsed * 0.9;
     }
+    for (let i = trCount; i < this.prevMaraCount; i++) {
+      this.maraRings[i].visible = false;
+    }
+    this.prevMaraCount = trCount;
 
     // Subtle target reticle contour
     if (targetPos) {
@@ -746,7 +822,7 @@ export class VfxPool {
       this.targetRing.position.set(targetPos.x, targetPos.y + 0.05, targetPos.z);
       this.targetRing.scale.setScalar(targetPos.scale * (1 + Math.sin(elapsed * 4) * 0.03));
       this.targetRingMat.color.setHex(targetPos.locked ? 0xb3bdb7 : 0x8e9992);
-      this.targetRingMat.opacity = targetPos.locked ? 0.32 : 0.22;
+      this.targetRingMat.opacity = targetPos.locked ? 0.26 : 0.20;
     } else {
       this.targetRing.visible = false;
     }
@@ -756,21 +832,15 @@ export class VfxPool {
     if (counterReady) {
       this.counterAura.position.set(heroX, heroY + 0.05, heroZ);
       this.counterAura.scale.setScalar(1.0 + Math.sin(elapsed * 6) * 0.04);
-      this.counterAuraMat.opacity = 0.3;
+      this.counterAuraMat.opacity = 0.26;
     }
 
-    // Pooled burst particles — skip GPU upload when completely dormant
+    // Pooled burst particles — skip inactive slots & dormant frames completely
     if (this.particlesDirty) {
       let anyActive = false;
       for (let i = 0; i < MAX_PARTICLES; i++) {
         const p = this.particles[i];
-        if (!p.active) {
-          _dummy.position.set(0, -100, 0);
-          _dummy.scale.setScalar(0.001);
-          _dummy.updateMatrix();
-          this.instMesh.setMatrixAt(i, _dummy.matrix);
-          continue;
-        }
+        if (!p.active) continue;
         p.age += dt;
         if (p.age >= p.life) {
           p.active = false;
@@ -791,16 +861,19 @@ export class VfxPool {
         _dummy.scale.setScalar(Math.max(0.01, s));
         _dummy.updateMatrix();
         this.instMesh.setMatrixAt(i, _dummy.matrix);
-        _tmpColor.setRGB(p.r, p.g, p.b);
-        this.instMesh.setColorAt(i, _tmpColor);
       }
       this.instMesh.instanceMatrix.needsUpdate = true;
-      if (this.instMesh.instanceColor) this.instMesh.instanceColor.needsUpdate = true;
+      if (this.colorsDirty && this.instMesh.instanceColor) {
+        this.instMesh.instanceColor.needsUpdate = true;
+        this.colorsDirty = false;
+      }
       this.particlesDirty = anyActive;
+      this.instMesh.visible = anyActive;
     }
   }
 
   dispose(): void {
+    this.instMesh.dispose();
     for (const g of this.geometries) g.dispose();
     for (const m of this.materials) m.dispose();
   }

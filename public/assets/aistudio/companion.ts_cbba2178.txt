@@ -1,0 +1,84 @@
+export type GuideMode = 'off' | 'markers' | 'companion';
+
+export interface GuideWaypoint {
+  id: string;
+  label: string;
+  x: number;
+  y: number;
+  z: number;
+  kind: 'contract' | 'clue' | 'npc' | 'campfire' | 'boss';
+}
+
+export interface GuideState {
+  mode: GuideMode;
+  activeWaypoint: GuideWaypoint | null;
+  companionLine: string | null; // короткая реплика «куклы/духа»
+  sensesPulseCooldown: number;
+}
+
+export class GuideSystem {
+  private state: GuideState = {
+    mode: 'companion',
+    activeWaypoint: null,
+    companionLine: null,
+    sensesPulseCooldown: 0,
+  };
+
+  public setMode(mode: GuideMode): void {
+    this.state.mode = mode;
+    if (mode === 'off') {
+      this.state.companionLine = null;
+    }
+  }
+
+  public getMode(): GuideMode {
+    return this.state.mode;
+  }
+
+  public update(
+    dt: number,
+    playerPos: { x: number; z: number },
+    waypoints: GuideWaypoint[]
+  ): GuideState {
+    this.state.sensesPulseCooldown = Math.max(0, this.state.sensesPulseCooldown - dt);
+
+    if (this.state.mode === 'off' || waypoints.length === 0) {
+      this.state.activeWaypoint = null;
+      this.state.companionLine = null;
+      return this.state;
+    }
+
+    // Ближайший приоритетный ориентир
+    let nearest = waypoints[0];
+    let bestDistSq = Infinity;
+    for (const wp of waypoints) {
+      const dx = wp.x - playerPos.x;
+      const dz = wp.z - playerPos.z;
+      const d2 = dx * dx + dz * dz;
+      if (d2 < bestDistSq) {
+        bestDistSq = d2;
+        nearest = wp;
+      }
+    }
+
+    this.state.activeWaypoint = nearest;
+    const dist = Math.round(Math.sqrt(bestDistSq));
+
+    if (this.state.mode === 'companion') {
+      this.state.companionLine =
+        nearest.kind === 'clue'
+          ? `Ветер тянет пухом и тестом в ${dist} м — включи чутьё.`
+          : `Держи курс на «${nearest.label}» (${dist} м).`;
+    } else {
+      this.state.companionLine = null;
+    }
+
+    return this.state;
+  }
+
+  public triggerSensesPulse(): boolean {
+    if (this.state.mode === 'off' || this.state.sensesPulseCooldown > 0) return false;
+    this.state.sensesPulseCooldown = 4.0;
+    return true;
+  }
+}

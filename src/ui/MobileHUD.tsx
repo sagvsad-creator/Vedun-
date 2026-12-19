@@ -1,9 +1,10 @@
-import { Droplets, Sword } from 'lucide-react';
-import { useEffect, useRef, useState } from 'react';
+import { BookMarked, Crosshair, Droplets, Sword } from 'lucide-react';
+import { memo, useEffect, useRef, useState } from 'react';
 import type { AbilityId, SignId } from '../core/events';
 import type { TranslationMap } from '../core/i18n';
 import type { InputHub } from '../core/input';
 import type { SceneSnapshot } from '../view/helloScene';
+import { resolveInteractLabel } from './DesktopHUD';
 import { MobileControls } from './MobileControls';
 
 export interface MobileHUDProps {
@@ -14,8 +15,10 @@ export interface MobileHUDProps {
   onSelectAndCastSign: (sign: SignId) => void;
   onTriggerAbility: (ability: AbilityId) => void;
   onDrinkSwallow: () => void;
+  onToggleNotebook: () => void;
   onPause: () => void;
   onInteract: () => void;
+  onResetCamera: () => void;
   onWheelToggle: (opening: boolean) => void;
   onPlayClick: () => void;
 }
@@ -27,7 +30,7 @@ export interface MobileHUDProps {
  * - Bottom-left reserved solely for thumbstick; bottom-right reserved solely for combat controls.
  * - Critical alerts/prompts never sit behind either thumb zone or inside center 40%.
  */
-export function MobileHUD({
+export const MobileHUD = memo(function MobileHUD({
   hud,
   t,
   input,
@@ -35,8 +38,10 @@ export function MobileHUD({
   onSelectAndCastSign,
   onTriggerAbility,
   onDrinkSwallow,
+  onToggleNotebook,
   onPause,
   onInteract,
+  onResetCamera,
   onWheelToggle,
   onPlayClick,
 }: MobileHUDProps) {
@@ -61,43 +66,20 @@ export function MobileHUD({
     prevHpRef.current = hud.hp;
   }, [hud.hp, hpPct]);
 
-  const interactLabel =
-    hud.nearbyPrompt === 'herb'
-      ? t.gatherPrompt
-      : hud.nearbyPrompt === 'shrine'
-        ? t.shrinePrompt
-        : hud.nearbyPrompt === 'campfire'
-          ? t.campfirePrompt
-          : hud.nearbyPrompt === 'brazier'
-            ? t.brazierPrompt
-            : hud.nearbyPrompt === 'lore'
-              ? t.lorePrompt
-              : hud.nearbyPrompt === 'leshy_parley'
-                ? t.leshyParleyPrompt
-                : hud.nearbyPrompt === 'dam'
-                  ? t.damPrompt
-                  : hud.nearbyPrompt === 'barrow_rune'
-                    ? t.barrowRunePrompt
-                    : hud.nearbyPrompt === 'cursed_chest'
-                      ? t.cursedChestPrompt
-                      : hud.nearbyPrompt === 'cursed_chest_sealed'
-                        ? t.cursedChestSealedPrompt
-                        : hud.nearbyPrompt === 'barrow_relic'
-                          ? t.barrowRelicPrompt
-                          : t.talkPrompt;
+  const interactLabel = resolveInteractLabel(hud.nearbyPrompt, t);
 
   return (
     <div data-testid="mobile-hud" className="pointer-events-none fixed inset-0 z-20 select-none">
       {/* TOP EDGE RAIL — Compact Corner Status + Single Pause Trigger (No desktop structure) */}
-      <header className="pointer-events-none fixed inset-x-0 top-0 z-30 flex items-start justify-between gap-2 px-3 pt-2.5">
+      <header className="pointer-events-none fixed inset-x-0 top-0 z-30 flex items-start justify-between gap-1.5 px-2.5 pt-2.5 sm:gap-2 sm:px-3">
         {/* Top-Left Edge: Compact Mobile Vitality + Stamina + Silver */}
         <div
           data-testid="mobile-vitality-strip"
-          className={`pointer-events-auto flex flex-col gap-1 rounded-lg border border-[#c2a35a]/35 bg-[#080c0a]/72 px-2.5 py-1.5 ${
+          className={`pointer-events-auto flex min-w-0 shrink flex-col gap-1 rounded-lg border border-[#c2a35a]/35 bg-[#080c0a]/72 px-2 py-1 sm:px-2.5 sm:py-1.5 ${
             damageShake ? 'ui-damage-shake' : ''
           }`}
         >
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-1.5 sm:gap-2">
             <button
               type="button"
               tabIndex={-1}
@@ -115,7 +97,7 @@ export function MobileHUD({
               </span>
             </button>
 
-            <div className="relative h-2 w-20 overflow-hidden rounded-sm bg-black/80">
+            <div className="relative h-2 w-12 overflow-hidden rounded-sm bg-black/80 sm:w-20">
               <div
                 className="absolute inset-y-0 left-0 bg-[#d4964c]/65 transition-[width] duration-300"
                 style={{ width: `${trailHpPct}%` }}
@@ -131,14 +113,14 @@ export function MobileHUD({
             </span>
           </div>
 
-          <div className="flex items-center justify-between gap-3">
-            <div className="h-1.5 w-16 overflow-hidden rounded-full bg-black/70" title={`${staminaPct}%`}>
+          <div className="flex items-center justify-between gap-2">
+            <div className="h-1.5 w-12 overflow-hidden rounded-full bg-black/70 sm:w-16" title={`${staminaPct}%`}>
               <div
                 className="h-full bg-[#c28d38] transition-[width] duration-100"
                 style={{ width: `${staminaPct}%` }}
               />
             </div>
-            <span className="font-mono-code text-[10px] font-semibold tabular-nums text-[#c2a35a]">
+            <span className="font-mono-code truncate text-[10px] font-semibold tabular-nums text-[#c2a35a]">
               {t.silver}: {hud.silver}
             </span>
           </div>
@@ -162,10 +144,10 @@ export function MobileHUD({
         {hud.targetEnemy ? (
           <div
             data-testid="mobile-target-strip"
-            className="max-w-[36vw] flex-1 rounded-md border border-[#5a4b2e]/45 bg-[#080c0a]/75 px-2.5 py-1"
+            className="min-w-0 flex-1 overflow-hidden rounded-md border border-[#5a4b2e]/45 bg-[#080c0a]/75 px-2 py-1"
           >
-            <div className="flex items-center justify-between gap-1.5 text-[10px]">
-              <span className="font-serif-hud truncate text-[#dce6df]">
+            <div className="flex items-center justify-between gap-1 text-[10px]">
+              <span className="font-serif-hud min-w-0 truncate text-[#dce6df]">
                 {t[`enemy_${hud.targetEnemy.kind}`]}
               </span>
               <span className="font-mono-code shrink-0 tabular-nums text-[#c2a35a]">
@@ -184,10 +166,10 @@ export function MobileHUD({
         ) : hud.hasBarrowBoss && hud.activeBarrowBossHp > 0 ? (
           <div
             data-testid="mobile-target-strip"
-            className="max-w-[38vw] flex-1 rounded-md border border-[#c2a35a]/45 bg-[#080c0a]/78 px-2.5 py-1"
+            className="min-w-0 flex-1 overflow-hidden rounded-md border border-[#c2a35a]/45 bg-[#080c0a]/78 px-2 py-1"
           >
             <div className="flex items-center justify-between gap-1 text-[10px] text-[#e6c785]">
-              <span className="font-serif-hud truncate">{t.barrowBossName}</span>
+              <span className="font-serif-hud min-w-0 truncate">{t.barrowBossName}</span>
               <span className="font-mono-code shrink-0 tabular-nums">{Math.round(hud.activeBarrowBossHp)}</span>
             </div>
             <div className="mt-1 h-1.5 w-full overflow-hidden rounded-sm bg-[#191112]/85">
@@ -200,10 +182,10 @@ export function MobileHUD({
         ) : hud.bossHp > 0 && hud.bossHp < hud.bossMaxHp ? (
           <div
             data-testid="mobile-target-strip"
-            className="max-w-[38vw] flex-1 rounded-md border border-[#c2a35a]/45 bg-[#080c0a]/78 px-2.5 py-1"
+            className="min-w-0 flex-1 overflow-hidden rounded-md border border-[#c2a35a]/45 bg-[#080c0a]/78 px-2 py-1"
           >
             <div className="flex items-center justify-between gap-1 text-[10px] text-[#e6c785]">
-              <span className="font-serif-hud truncate">{t.bossName}</span>
+              <span className="font-serif-hud min-w-0 truncate">{t.bossName}</span>
               <span className="font-mono-code shrink-0 tabular-nums">{Math.round(hud.bossHp)}</span>
             </div>
             <div className="mt-1 h-1.5 w-full overflow-hidden rounded-sm bg-[#191112]/85">
@@ -217,21 +199,37 @@ export function MobileHUD({
           <div className="flex-1" aria-hidden="true" />
         )}
 
-        {/* Top-Right Edge: Single 44x44 Pause Target */}
-        <button
-          type="button"
-          tabIndex={-1}
-          data-testid="hud-pause-btn"
-          aria-label={t.act_pause}
-          title={t.act_pause}
-          onClick={onPause}
-          className="pointer-events-auto flex h-11 w-11 shrink-0 items-center justify-center rounded-full border border-[#c2a35a]/45 bg-[#080c0a]/75 text-[#dce6df] active:scale-95"
-        >
-          <svg viewBox="0 0 24 24" className="h-4.5 w-4.5" fill="currentColor" aria-hidden="true">
-            <rect x="6" y="5" width="4" height="14" />
-            <rect x="14" y="5" width="4" height="14" />
-          </svg>
-        </button>
+        {/* Top-Right Edge: Notebook & Pause Targets */}
+        <div className="pointer-events-auto flex shrink-0 items-center gap-1.5">
+          <button
+            type="button"
+            tabIndex={-1}
+            data-testid="mobile-notebook-btn"
+            aria-label={t.notebookTitle}
+            onClick={onToggleNotebook}
+            className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-full border active:scale-95 ${
+              hud.notebookOpen
+                ? 'border-[#c9a86a] bg-[#242819] text-[#e2d9b8]'
+                : 'border-[#c2a35a]/45 bg-[#080c0a]/75 text-[#c9a86a]'
+            }`}
+          >
+            <BookMarked className="h-4 w-4" />
+          </button>
+          <button
+            type="button"
+            tabIndex={-1}
+            data-testid="hud-pause-btn"
+            aria-label={t.act_pause}
+            title={t.act_pause}
+            onClick={onPause}
+            className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full border border-[#c2a35a]/45 bg-[#080c0a]/75 text-[#dce6df] active:scale-95"
+          >
+            <svg viewBox="0 0 24 24" className="h-4.5 w-4.5" fill="currentColor" aria-hidden="true">
+              <rect x="6" y="5" width="4" height="14" />
+              <rect x="14" y="5" width="4" height="14" />
+            </svg>
+          </button>
+        </div>
       </header>
 
       {/* UPPER MARGIN PROMPTS (Positioned strictly outside center 40% & outside thumb zones) */}
@@ -257,6 +255,39 @@ export function MobileHUD({
           </div>
         </div>
       )}
+
+      {hud.notebookToast && !hud.notebookOpen && !hud.activeDialogue && (
+        <div className="pointer-events-auto fixed top-[74px] left-1/2 z-25 -translate-x-1/2">
+          <button
+            type="button"
+            tabIndex={-1}
+            data-testid="notebook-toast-btn"
+            onClick={onToggleNotebook}
+            className="flex items-center gap-1.5 rounded border border-[#c9a86a]/75 bg-[#1c1f16]/95 px-3 py-1 font-serif text-[11px] font-semibold text-[#e2d9b8] shadow-md"
+          >
+            <BookMarked className="h-3 w-3 text-[#c9a86a]" />
+            <span>{t.notebookToastText}</span>
+          </button>
+        </div>
+      )}
+
+      {/* Upper-Left 44x44 Touch Camera Center Button (below vitality strip, outside center 40%) */}
+      <div className="pointer-events-auto fixed top-[74px] left-3 z-25">
+        <button
+          type="button"
+          tabIndex={-1}
+          data-testid="camera-reset-btn"
+          aria-label={t.act_camera_reset}
+          title={t.act_camera_reset}
+          onClick={(e) => {
+            e.currentTarget.blur();
+            onResetCamera();
+          }}
+          className="flex h-11 w-11 items-center justify-center rounded-full border border-[#8fc7d4]/55 bg-[#080c0a]/78 text-[#8fc7d4] active:scale-95"
+        >
+          <Crosshair className="h-4.5 w-4.5" />
+        </button>
+      </div>
 
       {/* Contextual Interact Trigger docked in upper-right edge below Pause (never behind right action buttons or center 40%) */}
       {hud.nearbyPrompt && !hud.activeDialogue && (
@@ -317,4 +348,4 @@ export function MobileHUD({
       ) : null}
     </div>
   );
-}
+});

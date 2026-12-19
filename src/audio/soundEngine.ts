@@ -11,6 +11,9 @@ export class SoundEngine {
   private ambientAcc = 0;
   private ambientContext = { tod: 'dawn' as TodPhase, nearCampfire: false };
   private unlocked = false;
+  private activeVoices = 0;
+  private lastHitAtMs = 0;
+  private static readonly MAX_VOICES = 20;
 
   unlock(): void {
     if (this.unlocked) {
@@ -51,18 +54,28 @@ export class SoundEngine {
   }
 
   updateSettings(settings: AudioSettings): void {
+    if (
+      settings.muted === this.settings.muted &&
+      settings.master === this.settings.master &&
+      settings.music === this.settings.music &&
+      settings.sfx === this.settings.sfx
+    ) {
+      return;
+    }
     this.settings = { ...settings };
     this.applyVolumes();
   }
 
   setPaused(paused: boolean): void {
+    if (paused === this.paused) return;
     this.paused = paused;
     this.applyVolumes();
   }
 
-  setAmbientContext(params: { tod: TodPhase; nearCampfire: boolean }): void {
-    this.ambientContext.tod = params.tod;
-    this.ambientContext.nearCampfire = params.nearCampfire;
+  setAmbientContext(tod: TodPhase, nearCampfire: boolean): void {
+    if (this.ambientContext.tod === tod && this.ambientContext.nearCampfire === nearCampfire) return;
+    this.ambientContext.tod = tod;
+    this.ambientContext.nearCampfire = nearCampfire;
   }
 
   private applyVolumes(): void {
@@ -95,6 +108,7 @@ export class SoundEngine {
   }
 
   playFootstep(surface: 'earth' | 'water' | 'wood' | boolean): void {
+    if (!this.ctx || !this.sfxGain || this.settings.muted) return;
     const resolved = typeof surface === 'boolean' ? (surface ? 'water' : 'earth') : surface;
     if (resolved === 'water') {
       this.playNoiseBurst(0.15, 860, 'bandpass', 0.13);
@@ -122,6 +136,7 @@ export class SoundEngine {
 
   /** Heavy landing Foley: deep earth thud + mail clatter + stone grit scatter. */
   playLand(impact: number): void {
+    if (!this.ctx || !this.sfxGain || this.settings.muted) return;
     const weight = Math.min(1.4, Math.max(0.5, impact / 8));
     this.playTone(92, 36, 0.13, 'sine', 0.19 * weight);
     this.playNoiseBurst(0.14, 210, 'lowpass', Math.min(0.26, 0.1 + impact * 0.022));
@@ -129,17 +144,24 @@ export class SoundEngine {
   }
 
   playDash(): void {
+    if (!this.ctx || !this.sfxGain || this.settings.muted) return;
     this.playNoiseBurst(0.18, 980, 'bandpass', 0.16);
     this.playNoiseBurst(0.08, 3200, 'highpass', 0.045);
   }
 
   playSwing(blade: BladeKind, heavy: boolean): void {
+    if (!this.ctx || !this.sfxGain || this.settings.muted) return;
     const pitch = blade === 'silver' ? (heavy ? 740 : 1240) : (heavy ? 520 : 880);
     this.playNoiseBurst(heavy ? 0.24 : 0.14, pitch, 'bandpass', heavy ? 0.24 : 0.17);
   }
 
   playHit(blade: BladeKind, crit: boolean): void {
     if (!this.ctx || !this.sfxGain || this.settings.muted) return;
+    if (this.activeVoices >= SoundEngine.MAX_VOICES) return;
+    const nowMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    if (nowMs - this.lastHitAtMs < 32) return;
+    this.lastHitAtMs = nowMs;
+
     const t = this.ctx.currentTime;
     const osc = this.ctx.createOscillator();
     const g = this.ctx.createGain();
@@ -151,6 +173,12 @@ export class SoundEngine {
     g.gain.exponentialRampToValueAtTime(0.001, t + 0.14);
     osc.connect(g);
     g.connect(this.sfxGain);
+    this.activeVoices++;
+    osc.onended = () => {
+      this.activeVoices = Math.max(0, this.activeVoices - 1);
+      osc.disconnect();
+      g.disconnect();
+    };
     osc.start(t);
     osc.stop(t + 0.15);
     this.playNoiseBurst(0.08, 1600, 'highpass', crit ? 0.2 : 0.12);
@@ -194,16 +222,19 @@ export class SoundEngine {
   }
 
   playTotemPurge(): void {
+    if (!this.ctx || !this.sfxGain || this.settings.muted) return;
     this.playTone(180, 46, 0.42, 'sawtooth', 0.22);
     this.playNoiseBurst(0.38, 680, 'bandpass', 0.24);
   }
 
   playSense(): void {
+    if (!this.ctx || !this.sfxGain || this.settings.muted) return;
     this.playTone(196, 392, 0.48, 'sine', 0.16);
     this.playTone(98, 74, 0.55, 'triangle', 0.15);
   }
 
   playHurt(blocked: boolean): void {
+    if (!this.ctx || !this.sfxGain || this.settings.muted) return;
     if (blocked) {
       this.playTone(580, 290, 0.2, 'triangle', 0.24);
     } else {
@@ -212,32 +243,38 @@ export class SoundEngine {
   }
 
   playTelegraph(): void {
+    if (!this.ctx || !this.sfxGain || this.settings.muted) return;
     this.playTone(165, 290, 0.22, 'sawtooth', 0.11);
   }
 
   playUiClick(): void {
+    if (!this.ctx || !this.sfxGain || this.settings.muted) return;
     // Organic wood/water droplet chime + subtle leaf rustle (no harsh digital beep)
     this.playTone(430, 310, 0.055, 'sine', 0.065);
     this.playNoiseBurst(0.035, 1950, 'bandpass', 0.035);
   }
 
   playUiRustle(): void {
+    if (!this.ctx || !this.sfxGain || this.settings.muted) return;
     this.playNoiseBurst(0.05, 1650, 'bandpass', 0.032);
     this.playTone(340, 260, 0.045, 'sine', 0.045);
   }
 
   playUiStartBreath(): void {
+    if (!this.ctx || !this.sfxGain || this.settings.muted) return;
     this.playNoiseBurst(0.52, 460, 'bandpass', 0.14);
     this.playTone(148, 74, 0.42, 'triangle', 0.11);
   }
 
   playWheelOpen(opening = true): void {
+    if (!this.ctx || !this.sfxGain || this.settings.muted) return;
     // Carved wooden mechanism click + taut bowstring harmonic pluck
     this.playTone(opening ? 250 : 340, opening ? 390 : 210, 0.085, 'triangle', 0.065);
     this.playNoiseBurst(0.05, 1480, 'bandpass', 0.038);
   }
 
   playParchmentOpen(): void {
+    if (!this.ctx || !this.sfxGain || this.settings.muted) return;
     // Organic birchbark / parchment turn rustle
     this.playNoiseBurst(0.075, 1780, 'bandpass', 0.045);
     this.playTone(310, 220, 0.05, 'sine', 0.04);
@@ -245,6 +282,7 @@ export class SoundEngine {
 
   private lastSliderTick = 0;
   playSliderRustle(): void {
+    if (!this.ctx || !this.sfxGain || this.settings.muted) return;
     const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
     if (now - this.lastSliderTick < 65) return;
     this.lastSliderTick = now;
@@ -253,6 +291,7 @@ export class SoundEngine {
 
   private playTone(f0: number, f1: number, dur: number, type: OscillatorType, vol: number): void {
     if (!this.ctx || !this.sfxGain || this.settings.muted) return;
+    if (this.activeVoices >= SoundEngine.MAX_VOICES) return;
     const t = this.ctx.currentTime;
     const osc = this.ctx.createOscillator();
     const g = this.ctx.createGain();
@@ -263,12 +302,19 @@ export class SoundEngine {
     g.gain.exponentialRampToValueAtTime(0.001, t + dur);
     osc.connect(g);
     g.connect(this.sfxGain);
+    this.activeVoices++;
+    osc.onended = () => {
+      this.activeVoices = Math.max(0, this.activeVoices - 1);
+      osc.disconnect();
+      g.disconnect();
+    };
     osc.start(t);
     osc.stop(t + dur + 0.02);
   }
 
   private playNoiseBurst(dur: number, freq: number, filterType: BiquadFilterType, vol: number): void {
     if (!this.ctx || !this.sfxGain || !this.noiseBuffer || this.settings.muted) return;
+    if (this.activeVoices >= SoundEngine.MAX_VOICES) return;
     const t = this.ctx.currentTime;
     const src = this.ctx.createBufferSource();
     src.buffer = this.noiseBuffer;
@@ -282,15 +328,31 @@ export class SoundEngine {
     src.connect(filter);
     filter.connect(g);
     g.connect(this.sfxGain);
+    this.activeVoices++;
+    src.onended = () => {
+      this.activeVoices = Math.max(0, this.activeVoices - 1);
+      src.disconnect();
+      filter.disconnect();
+      g.disconnect();
+    };
     src.start(t);
     src.stop(t + dur + 0.02);
   }
 
   dispose(): void {
     try {
+      this.sfxGain?.disconnect();
+      this.masterGain?.disconnect();
       void this.ctx?.close();
     } catch {
       // noop
+    } finally {
+      this.sfxGain = null;
+      this.masterGain = null;
+      this.noiseBuffer = null;
+      this.ctx = null;
+      this.unlocked = false;
+      this.activeVoices = 0;
     }
   }
 }

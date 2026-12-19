@@ -1,6 +1,15 @@
 import * as THREE from 'three';
 import { createRng } from '../core/rng';
-import { CLEARING_OBSTACLES, WATER_LEVEL, channelDepthAt, groundHeightAt } from '../world/terrain';
+import {
+  BIRCH_POSITIONS,
+  CLEARING_OBSTACLES,
+  MENHIR_PLACEMENTS,
+  WATER_LEVEL,
+  channelDepthAt,
+  generateMossRockPlacements,
+  groundHeightAt,
+  type CircleCollider,
+} from '../world/terrain';
 import {
   buildBarrowCrypt,
   buildSlavicHut,
@@ -9,16 +18,41 @@ import {
   type HutRig,
   type ShrineRig,
 } from './slavicArchitecture';
+import { applyPbrRimSheen } from './rimShader';
 import type { AAATextureSuite } from './textures';
 import type { TodPhase } from '../core/events';
+
+import {
+  CHUNK_SIZE,
+  createSplitSeeds,
+  generateChunkFlora,
+  getBiomeAt,
+  getChunkCoord,
+  getDeckTerrainTint,
+  getRoadDistanceAt,
+  spiralChunkCoords,
+  type FloraSpecies,
+  type FolkloreDeckId,
+} from '../world/worldGen';
+
+export interface Ktx2MaterialOverrides {
+  mudAlbedo?: THREE.Texture;
+  woodAlbedo?: THREE.Texture;
+  stoneAlbedo?: THREE.Texture;
+}
 
 export interface ClearingWorldRig {
   group: THREE.Group;
   fireLight: THREE.PointLight;
   idolEmberLight: THREE.PointLight;
+  colliders: CircleCollider[];
   setDrained(drained: boolean): void;
+  setFolkloreDeck(deck: FolkloreDeckId): void;
+  applyKtx2Overrides(overrides: Ktx2MaterialOverrides): void;
   update(elapsed: number, fireBaseIntensity: number, tod: TodPhase, heroX?: number, heroZ?: number): void;
   updateLods(camera: THREE.Camera): void;
+  getLocalDominantFloraRatio(heroX: number, heroZ: number): number;
+  injectDiversityCluster(heroX: number, heroZ: number): void;
   dispose(): void;
 }
 
@@ -32,6 +66,7 @@ export function createClearingWorld(
 
   const geometries: THREE.BufferGeometry[] = [];
   const materials: THREE.Material[] = [];
+  const instancedMeshes: THREE.InstancedMesh[] = [];
   const trackGeo = <T extends THREE.BufferGeometry>(g: T): T => {
     geometries.push(g);
     return g;
@@ -40,19 +75,29 @@ export function createClearingWorld(
     materials.push(m);
     return m;
   };
+  const trackInst = (inst: THREE.InstancedMesh): THREE.InstancedMesh => {
+    instancedMeshes.push(inst);
+    return inst;
+  };
 
   // =========================================================================
-  // 1. Deformed Velen Peat, Mud & Moss Terrain with Vertex Color Blending
+  // 1. Deformed Multi-Biome 490m Terrain (Okolitsa, Dense Forest, Barrow Mire, Field Road)
   // =========================================================================
-  const terrainGeo = trackGeo(new THREE.PlaneGeometry(118, 118, 96, 96));
+  const terrainSegs = isSoftwareGl ? 80 : 144;
+  const terrainGeo = trackGeo(new THREE.PlaneGeometry(490, 490, terrainSegs, terrainSegs));
   terrainGeo.rotateX(-Math.PI / 2);
   const tPos = terrainGeo.attributes.position;
   const tCol = new Float32Array(tPos.count * 3);
   const cDryMoss = new THREE.Color(0x6e8068);
   const cMud = new THREE.Color(0x524538);
   const cWetBank = new THREE.Color(0x161c19);
+  const cPineNeedle = new THREE.Color(0x2d2820);
+  const cForestMoss = new THREE.Color(0x2d4329);
+  const cMireSoot = new THREE.Color(0x191f1c);
+  const cFieldRoad = new THREE.Color(0x736149);
   const cTmp = new THREE.Color();
 
+  const terrainBiomes = new Uint8Array(tPos.count);
   for (let i = 0; i < tPos.count; i++) {
     const x = tPos.getX(i);
     const z = tPos.getZ(i);
@@ -60,9 +105,22 @@ export function createClearingWorld(
     tPos.setY(i, y);
 
     const ch = channelDepthAt(x, z);
-    const radial = Math.min(1, Math.hypot(x, z) / 28);
+    const dist = Math.sqrt(x * x + z * z);
+    const radial = Math.min(1, dist / 60);
+    const roadDist = getRoadDistanceAt(x, z);
+    const biome = getBiomeAt(x, z, roadDist);
+    terrainBiomes[i] =
+      biome === 'dense_forest' ? 1 : biome === 'barrow_mire' ? 2 : biome === 'field_road' ? 3 : 0;
+
     if (ch > 0.06) {
       cTmp.copy(cWetBank);
+    } else if (roadDist < 4.5 && dist > 12) {
+      const roadBlend = Math.max(0, 1 - roadDist / 4.5);
+      cTmp.copy(cMud).lerp(cDryMoss, 0.35).lerp(cFieldRoad, roadBlend * 0.88);
+    } else if (biome === 'dense_forest') {
+      cTmp.copy(cPineNeedle).lerp(cForestMoss, 0.35 + 0.35 * Math.sin(x * 0.11 + z * 0.09));
+    } else if (biome === 'barrow_mire') {
+      cTmp.copy(cMireSoot).lerp(cWetBank, 0.45);
     } else {
       cTmp.copy(cMud).lerp(cDryMoss, 0.32 + radial * 0.56);
     }
@@ -70,6 +128,7 @@ export function createClearingWorld(
     tCol[i * 3 + 1] = cTmp.g;
     tCol[i * 3 + 2] = cTmp.b;
   }
+  const baseTerrainColors = new Float32Array(tCol);
   terrainGeo.setAttribute('color', new THREE.BufferAttribute(tCol, 3));
   terrainGeo.computeVertexNormals();
 
@@ -93,33 +152,66 @@ export function createClearingWorld(
   // 2. Dark Mirror-Reflective Meandering Swamp Creek Water
   // =========================================================================
   const waterUniforms = { uTime: { value: 0 } };
-  const waterGeo = trackGeo(new THREE.PlaneGeometry(64, 96, 16, 24));
+  const waterGeo = trackGeo(new THREE.PlaneGeometry(104, 196, 20, 32));
   waterGeo.rotateX(-Math.PI / 2);
   const waterMat = trackMat(
-    new THREE.MeshPhysicalMaterial({
-      color: 0x0b1615,
-      roughness: 0.12,
-      metalness: 0.32,
-      clearcoat: 0.85,
-      clearcoatRoughness: 0.14,
-      iridescence: 0.18,
-      iridescenceIOR: 1.33,
-      envMapIntensity: 0.82,
-      normalMap: textures.waterNormal,
-      normalScale: new THREE.Vector2(1.08, 1.08),
-      transparent: true,
-      opacity: 0.91,
-    }),
+    isSoftwareGl
+      ? new THREE.MeshStandardMaterial({
+          color: 0x0b1615,
+          roughness: 0.16,
+          metalness: 0.28,
+          normalMap: textures.waterNormal,
+          normalScale: new THREE.Vector2(1.0, 1.0),
+          transparent: true,
+          opacity: 0.91,
+        })
+      : new THREE.MeshPhysicalMaterial({
+          color: 0x0b1615,
+          roughness: 0.12,
+          metalness: 0.32,
+          clearcoat: 0.85,
+          clearcoatRoughness: 0.14,
+          iridescence: 0.18,
+          iridescenceIOR: 1.33,
+          envMapIntensity: 0.82,
+          normalMap: textures.waterNormal,
+          normalScale: new THREE.Vector2(1.08, 1.08),
+          transparent: true,
+          opacity: 0.91,
+        }),
   );
+  waterMat.customProgramCacheKey = () => 'vedun_water_v1';
   waterMat.onBeforeCompile = (shader) => {
     shader.uniforms.uTime = waterUniforms.uTime;
-    shader.vertexShader = `uniform float uTime;\n${shader.vertexShader}`.replace(
+    shader.vertexShader = `uniform float uTime;\nvarying vec2 vWaterWorldXZ;\n${shader.vertexShader}`.replace(
       '#include <begin_vertex>',
       `
       #include <begin_vertex>
-      transformed.y += sin(position.x * 0.7 + uTime * 1.6) * 0.014 + cos(position.z * 0.55 - uTime * 1.2) * 0.012;
+      vWaterWorldXZ = position.xz;
+      float wWave = sin(position.x * 0.72 + uTime * 1.65) * 0.015 + cos(position.z * 0.56 - uTime * 1.25) * 0.013;
+      transformed.y += wWave;
       `,
     );
+    shader.fragmentShader = `uniform float uTime;\nvarying vec2 vWaterWorldXZ;\n${shader.fragmentShader}`
+      .replace(
+        '#include <color_fragment>',
+        `
+        #include <color_fragment>
+        float creekCenter = 2.6 + sin((vWaterWorldXZ.y - 6.0) * 0.14) * 3.2;
+        float bankEdge = smoothstep(2.1, 3.6, abs(vWaterWorldXZ.x + 2.5 - creekCenter));
+        float foamWave = sin(vWaterWorldXZ.y * 2.4 - uTime * 2.1 + vWaterWorldXZ.x * 1.9);
+        float foamMask = bankEdge * smoothstep(0.35, 0.92, foamWave) * 0.22;
+        diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.38, 0.48, 0.46), foamMask);
+        `,
+      )
+      .replace(
+        '#include <roughnessmap_fragment>',
+        `
+        #include <roughnessmap_fragment>
+        float glintRipple = sin(vWaterWorldXZ.x * 4.2 + uTime * 2.1) * cos(vWaterWorldXZ.y * 3.8 - uTime * 1.7);
+        roughnessFactor = clamp(roughnessFactor - smoothstep(0.42, 0.98, glintRipple) * 0.09, 0.04, 1.0);
+        `,
+      );
   };
   const waterMesh = new THREE.Mesh(waterGeo, waterMat);
   waterMesh.position.set(2.5, WATER_LEVEL, -6);
@@ -129,17 +221,17 @@ export function createClearingWorld(
   // =========================================================================
   // 3. Weathered Slavic Village Huts, Zbruch Idol Shrine & Sunken Barrow
   // =========================================================================
-  const hutLeft: HutRig = buildSlavicHut({ textures, trackGeo, trackMat, seed: seed ^ 101, withLight: true, isSoftwareGl });
+  const hutLeft: HutRig = buildSlavicHut({ textures, trackGeo, trackMat, trackInst, seed: seed ^ 101, withLight: true, isSoftwareGl });
   hutLeft.group.position.set(-10.8, groundHeightAt(-10.8, -2.5) - 0.12, -2.5);
   hutLeft.group.rotation.y = 0.62;
   group.add(hutLeft.group);
 
-  const hutRight: HutRig = buildSlavicHut({ textures, trackGeo, trackMat, seed: seed ^ 202, withLight: false, isSoftwareGl });
+  const hutRight: HutRig = buildSlavicHut({ textures, trackGeo, trackMat, trackInst, seed: seed ^ 202, withLight: false, isSoftwareGl });
   hutRight.group.position.set(11.4, groundHeightAt(11.4, -4.2) - 0.12, -4.2);
   hutRight.group.rotation.y = -0.68;
   group.add(hutRight.group);
 
-  const hutFar: HutRig = buildSlavicHut({ textures, trackGeo, trackMat, seed: seed ^ 303, withLight: false, isSoftwareGl });
+  const hutFar: HutRig = buildSlavicHut({ textures, trackGeo, trackMat, trackInst, seed: seed ^ 303, withLight: false, isSoftwareGl });
   const hutFarLod = new THREE.LOD();
   hutFarLod.position.set(-14.5, groundHeightAt(-14.5, -18) - 0.15, -18);
   hutFarLod.rotation.y = 0.28;
@@ -161,20 +253,22 @@ export function createClearingWorld(
       roughness: 0.95,
     }),
   );
-  const proxyWall = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(4.2, 2.3, 3.6)), proxyWallMat);
-  proxyWall.position.y = 1.15;
+  const proxyWall = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(4.6, 2.3, 3.8)), proxyWallMat);
+  proxyWall.position.y = 1.25;
   const proxyRoof = new THREE.Mesh(trackGeo(new THREE.ConeGeometry(3.4, 2.5, 4)), proxyRoofMat);
-  proxyRoof.position.y = 3.5;
+  proxyRoof.position.y = 3.55;
   proxyRoof.rotation.y = Math.PI / 4;
-  hutProxyGroup.add(proxyWall, proxyRoof);
+  const proxyChimney = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.66, 1.4, 0.66)), proxyWallMat);
+  proxyChimney.position.set(-1.15, 4.7, -0.75);
+  hutProxyGroup.add(proxyWall, proxyRoof, proxyChimney);
   hutFarLod.addLevel(hutProxyGroup, 26);
   group.add(hutFarLod);
 
-  const shrine: ShrineRig = buildZbruchIdolShrine({ textures, trackGeo, trackMat, isSoftwareGl });
+  const shrine: ShrineRig = buildZbruchIdolShrine({ textures, trackGeo, trackMat, trackInst, isSoftwareGl });
   shrine.group.position.set(0, groundHeightAt(0, -7.5) - 0.04, -7.5);
   group.add(shrine.group);
 
-  const barrow: BarrowRig = buildBarrowCrypt({ textures, trackGeo, trackMat, isSoftwareGl });
+  const barrow: BarrowRig = buildBarrowCrypt({ textures, trackGeo, trackMat, trackInst, isSoftwareGl });
   barrow.group.position.set(-7.2, groundHeightAt(-7.2, -16.8) - 0.1, -16.8);
   barrow.group.rotation.y = 0.42;
   group.add(barrow.group);
@@ -194,16 +288,17 @@ export function createClearingWorld(
     }),
   );
   const stoneMat = trackMat(
-    new THREE.MeshPhysicalMaterial({
-      color: 0xffffff,
-      map: textures.stoneAlbedo,
-      normalMap: textures.stoneNormal,
-      roughness: 0.78,
-      metalness: 0.06,
-      clearcoat: 0.24,
-      clearcoatRoughness: 0.45,
-      flatShading: true,
-    }),
+    applyPbrRimSheen(
+      new THREE.MeshStandardMaterial({
+        color: 0xb2bcb5,
+        map: textures.stoneAlbedo,
+        normalMap: textures.stoneNormal,
+        normalScale: new THREE.Vector2(1.2, 1.2),
+        roughness: 0.78,
+        metalness: 0.05,
+      }),
+      { colorHex: 0xaabdb0, strength: 0.24, power: 2.8 },
+    ),
   );
   const emberBedMat = trackMat(
     new THREE.MeshStandardMaterial({
@@ -231,8 +326,8 @@ export function createClearingWorld(
   campfireGroup.position.set(fireX, fireY, fireZ);
 
   const dummy = new THREE.Object3D();
-  const ringStoneGeo = trackGeo(new THREE.DodecahedronGeometry(0.21, 0));
-  const ringStonesInst = new THREE.InstancedMesh(ringStoneGeo, stoneMat, 9);
+  const ringStoneGeo = trackGeo(new THREE.IcosahedronGeometry(0.21, 1));
+  const ringStonesInst = trackInst(new THREE.InstancedMesh(ringStoneGeo, stoneMat, 9));
   ringStonesInst.receiveShadow = !isSoftwareGl;
   for (let i = 0; i < 9; i++) {
     const a = (i / 9) * Math.PI * 2;
@@ -252,7 +347,7 @@ export function createClearingWorld(
   campfireGroup.add(emberBed);
 
   const fireLogGeo = trackGeo(new THREE.CylinderGeometry(0.085, 0.095, 1.05, 7));
-  const fireLogsInst = new THREE.InstancedMesh(fireLogGeo, woodMat, 4);
+  const fireLogsInst = trackInst(new THREE.InstancedMesh(fireLogGeo, woodMat, 4));
   for (let i = 0; i < 4; i++) {
     dummy.position.set(0, 0.16, 0);
     dummy.rotation.set(0, (i * Math.PI) / 4, Math.PI / 2 - 0.24);
@@ -274,6 +369,35 @@ export function createClearingWorld(
     campfireGroup.add(fp);
     flamePlanes.push(fp);
   }
+  // Iron tripod & hanging witcher cauldron suspended over campfire + far seating log
+  const campIronMat = trackMat(
+    new THREE.MeshStandardMaterial({
+      color: 0x26292d,
+      roughness: 0.44,
+      metalness: 0.88,
+    }),
+  );
+  const tripodPoleGeo = trackGeo(new THREE.CylinderGeometry(0.022, 0.028, 1.85, 5));
+  for (let p = 0; p < 3; p++) {
+    const a = (p / 3) * Math.PI * 2 + 0.35;
+    const pole = new THREE.Mesh(tripodPoleGeo, campIronMat);
+    pole.position.set(Math.cos(a) * 0.42, 0.78, Math.sin(a) * 0.42);
+    pole.rotation.set(-Math.sin(a) * 0.44, 0, Math.cos(a) * 0.44);
+    campfireGroup.add(pole);
+  }
+  const kettleChain = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.012, 0.012, 0.52, 5)), campIronMat);
+  kettleChain.position.set(0, 1.32, 0);
+  const kettlePot = new THREE.Mesh(trackGeo(new THREE.SphereGeometry(0.24, 10, 7)), campIronMat);
+  kettlePot.position.set(0, 1.0, 0);
+  kettlePot.scale.set(1.08, 0.88, 1.08);
+  const kettleRim = new THREE.Mesh(trackGeo(new THREE.TorusGeometry(0.18, 0.02, 5, 10)), campIronMat);
+  kettleRim.rotation.x = Math.PI / 2;
+  kettleRim.position.set(0, 1.16, 0);
+  const seatLog = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.19, 0.21, 1.55, 8)), woodMat);
+  seatLog.rotation.set(0, 0.82, Math.PI / 2);
+  seatLog.position.set(1.38, 0.17, -1.22);
+  seatLog.castShadow = !isSoftwareGl;
+  campfireGroup.add(kettleChain, kettlePot, kettleRim, seatLog);
   group.add(campfireGroup);
 
   const fireLight = new THREE.PointLight(0xf28c28, 4.4, 24, 1.5);
@@ -285,7 +409,7 @@ export function createClearingWorld(
   bridgeGroup.position.set(2.3, WATER_LEVEL + 0.24, 3.8);
   bridgeGroup.rotation.y = -0.18;
   const plankGeo = trackGeo(new THREE.BoxGeometry(0.38, 0.08, 1.85));
-  const planksInst = new THREE.InstancedMesh(plankGeo, woodMat, 8);
+  const planksInst = trackInst(new THREE.InstancedMesh(plankGeo, woodMat, 8));
   planksInst.castShadow = !isSoftwareGl;
   planksInst.receiveShadow = !isSoftwareGl;
   for (let i = 0; i < 8; i++) {
@@ -301,7 +425,7 @@ export function createClearingWorld(
 
   const beamGeo = trackGeo(new THREE.CylinderGeometry(0.09, 0.09, 3.8, 7));
   beamGeo.rotateZ(Math.PI / 2);
-  const beamsInst = new THREE.InstancedMesh(beamGeo, woodMat, 2);
+  const beamsInst = trackInst(new THREE.InstancedMesh(beamGeo, woodMat, 2));
   [-0.62, 0.62].forEach((bz, idx) => {
     dummy.position.set(0, -0.06, bz);
     dummy.rotation.set(0, 0, 0);
@@ -311,7 +435,21 @@ export function createClearingWorld(
   });
   beamsInst.instanceMatrix.needsUpdate = true;
   beamsInst.computeBoundingSphere();
-  bridgeGroup.add(beamsInst);
+  const mooringGeo = trackGeo(new THREE.CylinderGeometry(0.08, 0.1, 0.92, 6));
+  const mooringsInst = trackInst(new THREE.InstancedMesh(mooringGeo, woodMat, 4));
+  let mIdx = 0;
+  for (const mx of [-1.72, 1.72]) {
+    for (const mz of [-0.96, 0.96]) {
+      dummy.position.set(mx, 0.18, mz);
+      dummy.rotation.set(0, 0, mx < 0 ? 0.05 : -0.05);
+      dummy.scale.setScalar(1);
+      dummy.updateMatrix();
+      mooringsInst.setMatrixAt(mIdx++, dummy.matrix);
+    }
+  }
+  mooringsInst.instanceMatrix.needsUpdate = true;
+  mooringsInst.computeBoundingSphere();
+  bridgeGroup.add(beamsInst, mooringsInst);
   group.add(bridgeGroup);
 
   // =========================================================================
@@ -326,13 +464,18 @@ export function createClearingWorld(
   fallenLog.receiveShadow = !isSoftwareGl;
   group.add(fallenLog);
 
-  const totemPos: [number, number, number][] = [
-    [7.8, -15.4, 0.92],
-    [9.1, -12.8, 1.1],
-    [2.6, -16.8, 0.85],
-  ];
-  const pillarGeo = trackGeo(new THREE.CylinderGeometry(0.2, 0.44, 3.0, 5));
-  const menhirsInst = new THREE.InstancedMesh(pillarGeo, stoneMat, totemPos.length);
+  const totemPos = MENHIR_PLACEMENTS;
+  const pillarGeo = trackGeo(new THREE.CylinderGeometry(0.18, 0.44, 3.0, 7, 4));
+  const pPos = pillarGeo.attributes.position;
+  for (let i = 0; i < pPos.count; i++) {
+    const px = pPos.getX(i);
+    const py = pPos.getY(i);
+    const pz = pPos.getZ(i);
+    const chisel = 0.92 + 0.14 * Math.sin(py * 4.2 + px * 5.5) + 0.06 * Math.cos(pz * 7.1 - py * 2.8);
+    pPos.setXYZ(i, px * chisel, py + (py > 1.2 ? Math.sin(px * 6.0) * 0.12 : 0), pz * chisel);
+  }
+  pillarGeo.computeVertexNormals();
+  const menhirsInst = trackInst(new THREE.InstancedMesh(pillarGeo, stoneMat, totemPos.length));
   menhirsInst.castShadow = !isSoftwareGl;
   menhirsInst.receiveShadow = !isSoftwareGl;
   for (let i = 0; i < totemPos.length; i++) {
@@ -347,7 +490,16 @@ export function createClearingWorld(
   menhirsInst.computeBoundingSphere();
   group.add(menhirsInst);
 
-  const stepStoneGeo = trackGeo(new THREE.DodecahedronGeometry(0.38, 0));
+  const stepStoneGeo = trackGeo(new THREE.CylinderGeometry(0.35, 0.42, 0.22, 9, 2));
+  const ssPos = stepStoneGeo.attributes.position;
+  for (let i = 0; i < ssPos.count; i++) {
+    const sx = ssPos.getX(i);
+    const sy = ssPos.getY(i);
+    const sz = ssPos.getZ(i);
+    const bevel = 0.9 + 0.14 * Math.cos(sx * 7.4 + sz * 6.1);
+    ssPos.setXYZ(i, sx * bevel, sy * (sy > 0 ? 0.92 : 1.0), sz * bevel);
+  }
+  stepStoneGeo.computeVertexNormals();
   const stepPositions: [number, number][] = [
     [-0.9, 5.2],
     [0.8, 4.9],
@@ -355,13 +507,13 @@ export function createClearingWorld(
     [1.6, -4.4],
     [4.4, -2.5],
   ];
-  const stepStonesInst = new THREE.InstancedMesh(stepStoneGeo, stoneMat, stepPositions.length);
+  const stepStonesInst = trackInst(new THREE.InstancedMesh(stepStoneGeo, stoneMat, stepPositions.length));
   stepStonesInst.receiveShadow = !isSoftwareGl;
   for (let i = 0; i < stepPositions.length; i++) {
     const [sx, sz] = stepPositions[i];
     dummy.position.set(sx, groundHeightAt(sx, sz) + 0.03, sz);
     dummy.rotation.set(0, rng.range(0, Math.PI), 0);
-    dummy.scale.set(1.3, 0.28, 1.1);
+    dummy.scale.set(1.3, 0.72, 1.1);
     dummy.updateMatrix();
     stepStonesInst.setMatrixAt(i, dummy.matrix);
   }
@@ -370,9 +522,171 @@ export function createClearingWorld(
   group.add(stepStonesInst);
 
   // =========================================================================
+  // 5b. Outer Woodland Landmarks (Perun Stone Circle, Ruined Watchpost, Cairn)
+  // =========================================================================
+  const amberRuneMat = trackMat(
+    new THREE.MeshStandardMaterial({
+      color: 0xe6982e,
+      emissive: 0xd97218,
+      emissiveIntensity: 1.45,
+      roughness: 0.28,
+    }),
+  );
+
+  // Eastern Perun Stone Circle (28, -6)
+  const circleObs = CLEARING_OBSTACLES[7];
+  const circleGroup = new THREE.Group();
+  circleGroup.position.set(circleObs.x, groundHeightAt(circleObs.x, circleObs.z), circleObs.z);
+  const monolithGeo = trackGeo(new THREE.CylinderGeometry(0.24, 0.42, 2.55, 5));
+  const circleInst = trackInst(new THREE.InstancedMesh(monolithGeo, stoneMat, 7));
+  circleInst.castShadow = !isSoftwareGl;
+  circleInst.receiveShadow = !isSoftwareGl;
+  for (let i = 0; i < 7; i++) {
+    const ang = (i / 7) * Math.PI * 2 + 0.18;
+    const rad = 3.2;
+    const mx = Math.cos(ang) * rad;
+    const mz = Math.sin(ang) * rad;
+    const my = groundHeightAt(circleObs.x + mx, circleObs.z + mz) - circleGroup.position.y;
+    dummy.position.set(mx, my + 1.15, mz);
+    dummy.rotation.set(rng.range(-0.08, 0.08), ang + Math.PI / 2, rng.range(-0.08, 0.08));
+    dummy.scale.set(rng.range(0.85, 1.15), rng.range(0.85, 1.25), rng.range(0.85, 1.15));
+    dummy.updateMatrix();
+    circleInst.setMatrixAt(i, dummy.matrix);
+  }
+  circleInst.instanceMatrix.needsUpdate = true;
+  circleInst.computeBoundingSphere();
+  const altarSlab = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(1.15, 1.38, 0.72, 7)), stoneMat);
+  altarSlab.position.y = 0.34;
+  altarSlab.castShadow = !isSoftwareGl;
+  altarSlab.receiveShadow = !isSoftwareGl;
+  const perunRuneRing = new THREE.Mesh(trackGeo(new THREE.TorusGeometry(1.18, 0.045, 6, 20)), amberRuneMat);
+  perunRuneRing.rotation.x = Math.PI / 2;
+  perunRuneRing.position.y = 0.68;
+  const perunCrystal = new THREE.Mesh(trackGeo(new THREE.OctahedronGeometry(0.28, 0)), amberRuneMat);
+  perunCrystal.position.y = 1.05;
+  circleGroup.add(circleInst, altarSlab, perunRuneRing, perunCrystal);
+  group.add(circleGroup);
+
+  // Western Ruined Timber Watchpost (-29, 8)
+  const watchObs = CLEARING_OBSTACLES[8];
+  const watchGroup = new THREE.Group();
+  watchGroup.position.set(watchObs.x, groundHeightAt(watchObs.x, watchObs.z), watchObs.z);
+  watchGroup.rotation.y = 0.36;
+  const watchPostGeo = trackGeo(new THREE.CylinderGeometry(0.14, 0.19, 3.6, 7));
+  const watchPostsInst = trackInst(new THREE.InstancedMesh(watchPostGeo, woodMat, 4));
+  watchPostsInst.castShadow = !isSoftwareGl;
+  watchPostsInst.receiveShadow = !isSoftwareGl;
+  const postCoords: [number, number][] = [
+    [-1.15, -1.15],
+    [1.15, -1.15],
+    [-1.15, 1.15],
+    [1.15, 1.15],
+  ];
+  for (let i = 0; i < 4; i++) {
+    const [px, pz] = postCoords[i];
+    dummy.position.set(px, 1.65, pz);
+    dummy.rotation.set(rng.range(-0.05, 0.05), 0, rng.range(-0.05, 0.05));
+    dummy.scale.set(1, i === 2 ? 0.72 : 1, 1);
+    dummy.updateMatrix();
+    watchPostsInst.setMatrixAt(i, dummy.matrix);
+  }
+  watchPostsInst.instanceMatrix.needsUpdate = true;
+  watchPostsInst.computeBoundingSphere();
+  const watchDeck = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(2.6, 0.16, 2.6)), woodMat);
+  watchDeck.position.set(0, 2.25, 0);
+  watchDeck.rotation.z = -0.06;
+  watchDeck.castShadow = !isSoftwareGl;
+  watchDeck.receiveShadow = !isSoftwareGl;
+  const palisadeStakeGeo = trackGeo(new THREE.ConeGeometry(0.12, 1.9, 6));
+  const palisadeInst = trackInst(new THREE.InstancedMesh(palisadeStakeGeo, woodMat, 6));
+  for (let i = 0; i < 6; i++) {
+    const sx = -1.6 + i * 0.64;
+    dummy.position.set(sx, 0.85, 1.75);
+    dummy.rotation.set(0.28, 0, rng.range(-0.08, 0.08));
+    dummy.scale.setScalar(1);
+    dummy.updateMatrix();
+    palisadeInst.setMatrixAt(i, dummy.matrix);
+  }
+  palisadeInst.instanceMatrix.needsUpdate = true;
+  palisadeInst.computeBoundingSphere();
+  watchGroup.add(watchPostsInst, watchDeck, palisadeInst);
+  group.add(watchGroup);
+
+  // Southern Crossroads Cairn (14, 24)
+  const cairnObs = CLEARING_OBSTACLES[9];
+  const cairnGroup = new THREE.Group();
+  cairnGroup.position.set(cairnObs.x, groundHeightAt(cairnObs.x, cairnObs.z), cairnObs.z);
+  const cairnTierGeo = trackGeo(new THREE.IcosahedronGeometry(0.55, 1));
+  const cairnInst = trackInst(new THREE.InstancedMesh(cairnTierGeo, stoneMat, 5));
+  cairnInst.castShadow = !isSoftwareGl;
+  cairnInst.receiveShadow = !isSoftwareGl;
+  for (let i = 0; i < 5; i++) {
+    const sc = 1.45 - i * 0.24;
+    dummy.position.set(rng.range(-0.06, 0.06), 0.28 + i * 0.36, rng.range(-0.06, 0.06));
+    dummy.rotation.set(rng.range(-0.1, 0.1), i * 1.1, rng.range(-0.1, 0.1));
+    dummy.scale.set(sc * 1.15, sc * 0.65, sc);
+    dummy.updateMatrix();
+    cairnInst.setMatrixAt(i, dummy.matrix);
+  }
+  cairnInst.instanceMatrix.needsUpdate = true;
+  cairnInst.computeBoundingSphere();
+  const signPost = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.06, 0.08, 2.25, 6)), woodMat);
+  signPost.position.set(0.95, 1.05, 0.2);
+  signPost.rotation.z = -0.05;
+  const signArm = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.92, 0.18, 0.06)), woodMat);
+  signArm.position.set(0.75, 1.92, 0.2);
+  signArm.rotation.y = 0.65;
+  cairnGroup.add(cairnInst, signPost, signArm);
+  group.add(cairnGroup);
+
+  // Northern Moonlit Dolmen (-18, -36)
+  const dolmenObs = CLEARING_OBSTACLES[10];
+  const dolmenGroup = new THREE.Group();
+  dolmenGroup.position.set(dolmenObs.x, groundHeightAt(dolmenObs.x, dolmenObs.z), dolmenObs.z);
+  dolmenGroup.rotation.y = -0.32;
+  const dolmenLegGeo = trackGeo(new THREE.BoxGeometry(0.68, 2.35, 0.85));
+  const dolmenLegsInst = trackInst(new THREE.InstancedMesh(dolmenLegGeo, stoneMat, 2));
+  dolmenLegsInst.castShadow = !isSoftwareGl;
+  dolmenLegsInst.receiveShadow = !isSoftwareGl;
+  [-1.05, 1.05].forEach((lx, idx) => {
+    dummy.position.set(lx, 1.1, 0);
+    dummy.rotation.set(0, idx * 0.14, idx === 0 ? 0.05 : -0.06);
+    dummy.scale.setScalar(1);
+    dummy.updateMatrix();
+    dolmenLegsInst.setMatrixAt(idx, dummy.matrix);
+  });
+  dolmenLegsInst.instanceMatrix.needsUpdate = true;
+  dolmenLegsInst.computeBoundingSphere();
+  const dolmenCapstone = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(3.35, 0.56, 1.68)), stoneMat);
+  dolmenCapstone.position.set(0, 2.42, 0);
+  dolmenCapstone.rotation.z = -0.03;
+  dolmenCapstone.castShadow = !isSoftwareGl;
+  dolmenCapstone.receiveShadow = !isSoftwareGl;
+  const dolmenRuneSigil = new THREE.Mesh(trackGeo(new THREE.OctahedronGeometry(0.24, 0)), amberRuneMat);
+  dolmenRuneSigil.position.set(0, 1.25, 0.25);
+  dolmenGroup.add(dolmenLegsInst, dolmenCapstone, dolmenRuneSigil);
+  group.add(dolmenGroup);
+
+  // Southeastern Willow Hollow Shrine (32, 22)
+  const willowObs = CLEARING_OBSTACLES[11];
+  const willowGroup = new THREE.Group();
+  willowGroup.position.set(willowObs.x, groundHeightAt(willowObs.x, willowObs.z), willowObs.z);
+  const willowBase = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(1.1, 1.45, 0.65, 8)), stoneMat);
+  willowBase.position.y = 0.3;
+  willowBase.castShadow = !isSoftwareGl;
+  willowBase.receiveShadow = !isSoftwareGl;
+  const willowPillar = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.28, 0.36, 2.45, 7)), woodMat);
+  willowPillar.position.y = 1.5;
+  willowPillar.castShadow = !isSoftwareGl;
+  const willowTorch = new THREE.Mesh(trackGeo(new THREE.OctahedronGeometry(0.26, 0)), amberRuneMat);
+  willowTorch.position.y = 2.95;
+  willowGroup.add(willowBase, willowPillar, willowTorch);
+  group.add(willowGroup);
+
+  // =========================================================================
   // 6. Ragged Multi-Tier Velen Spruces (Inner + Quadrant THREE.LOD Outer Ring) + Birches + Roots
   // =========================================================================
-  const PINE_COUNT = 165;
+  const PINE_COUNT = 285;
   const trunkGeo = trackGeo(new THREE.CylinderGeometry(0.15, 0.36, 5.6, 7));
   trunkGeo.translate(0, 2.8, 0);
 
@@ -439,27 +753,49 @@ export function createClearingWorld(
   }
   const innerPines: PineRecord[] = [];
   const quadBuckets: PineRecord[][] = [[], [], [], []];
+  const pineColliders: CircleCollider[] = [];
 
   const tint = new THREE.Color();
   for (let i = 0; i < PINE_COUNT; i++) {
     const angle = (i / PINE_COUNT) * Math.PI * 2 + rng.range(-0.1, 0.1);
-    const radius = i < 46 ? rng.range(18, 26) : rng.range(26, 52);
+    const radius = i < 60 ? rng.range(19, 34) : rng.range(36, 98);
     const tx = Math.cos(angle) * radius;
     const tz = Math.sin(angle) * radius;
+    // Keep outer landmark plazas clear of trees
+    const dxCircle = tx - circleObs.x;
+    const dzCircle = tz - circleObs.z;
+    const dxWatch = tx - watchObs.x;
+    const dzWatch = tz - watchObs.z;
+    const dxCairn = tx - cairnObs.x;
+    const dzCairn = tz - cairnObs.z;
+    const dxDolmen = tx - dolmenObs.x;
+    const dzDolmen = tz - dolmenObs.z;
+    const dxWillow = tx - willowObs.x;
+    const dzWillow = tz - willowObs.z;
+    if (
+      dxCircle * dxCircle + dzCircle * dzCircle < 27.04 ||
+      dxWatch * dxWatch + dzWatch * dzWatch < 25.0 ||
+      dxCairn * dxCairn + dzCairn * dzCairn < 17.64 ||
+      dxDolmen * dxDolmen + dzDolmen * dzDolmen < 25.0 ||
+      dxWillow * dxWillow + dzWillow * dzWillow < 23.04
+    ) {
+      continue;
+    }
     const inSkyGap = tz < -16 && tx > -15 && tx < -4;
     const ty = groundHeightAt(tx, tz) - 0.18;
-    const scale = inSkyGap ? rng.range(0.45, 0.62) : rng.range(0.86, 1.46);
+    const scale = inSkyGap ? rng.range(0.45, 0.62) : rng.range(0.86, 1.48);
 
     dummy.position.set(tx, ty, tz);
     dummy.rotation.set(rng.range(-0.06, 0.06), rng.range(0, Math.PI * 2), rng.range(-0.06, 0.06));
     dummy.scale.set(scale, scale * rng.range(0.88, 1.3), scale);
     dummy.updateMatrix();
+    pineColliders.push({ x: tx, z: tz, radius: 0.34 * scale });
 
     const rec: PineRecord = {
       matrix: dummy.matrix.clone(),
       tint: new THREE.Color().setHSL(0.36 + rng.range(-0.04, 0.03), 0.18, 0.14 + rng.range(-0.03, 0.04)),
     };
-    if (i < 46) {
+    if (i < 56) {
       innerPines.push(rec);
     } else {
       const q = (tx >= 0 ? 1 : 0) + (tz >= 0 ? 2 : 0);
@@ -469,10 +805,10 @@ export function createClearingWorld(
 
   const buildPineBatch = (records: PineRecord[], castInnerShadows: boolean, lodGroup: THREE.Group | null) => {
     if (records.length === 0) return;
-    const trInst = new THREE.InstancedMesh(trunkGeo, barkMat, records.length);
-    const t1Inst = new THREE.InstancedMesh(tier1Geo, foliageMat, records.length);
-    const t2Inst = new THREE.InstancedMesh(tier2Geo, foliageMat, records.length);
-    const t3Inst = new THREE.InstancedMesh(tier3Geo, foliageMat, records.length);
+    const trInst = trackInst(new THREE.InstancedMesh(trunkGeo, barkMat, records.length));
+    const t1Inst = trackInst(new THREE.InstancedMesh(tier1Geo, foliageMat, records.length));
+    const t2Inst = trackInst(new THREE.InstancedMesh(tier2Geo, foliageMat, records.length));
+    const t3Inst = trackInst(new THREE.InstancedMesh(tier3Geo, foliageMat, records.length));
     trInst.castShadow = castInnerShadows && !isSoftwareGl;
     t1Inst.castShadow = castInnerShadows && !isSoftwareGl;
     for (let j = 0; j < records.length; j++) {
@@ -499,10 +835,10 @@ export function createClearingWorld(
 
   const pineQuadLods: THREE.LOD[] = [];
   const quadCenters: [number, number][] = [
-    [-34, -34],
-    [34, -34],
-    [-34, 34],
-    [34, 34],
+    [-64, -64],
+    [64, -64],
+    [-64, 64],
+    [64, 64],
   ];
   for (let q = 0; q < 4; q++) {
     const records = quadBuckets[q];
@@ -511,9 +847,9 @@ export function createClearingWorld(
     const qLod = new THREE.LOD();
     qLod.position.set(qx, 0, qz);
 
-    // Offset matrices into quadrant-local coordinates so THREE.LOD distance evaluates at quadrant center
+    const _quadLocalMat = new THREE.Matrix4();
     const localRecords = records.map((r) => {
-      const m = r.matrix.clone();
+      const m = new THREE.Matrix4().copy(r.matrix);
       m.elements[12] -= qx;
       m.elements[14] -= qz;
       return { matrix: m, tint: r.tint };
@@ -524,11 +860,12 @@ export function createClearingWorld(
     qLod.addLevel(highGrp, 0);
 
     const lowGrp = new THREE.Group();
-    const proxyTrunkInst = new THREE.InstancedMesh(trunkGeo, barkMat, localRecords.length);
-    const proxyCrownInst = new THREE.InstancedMesh(farCanopyProxyGeo, foliageMat, localRecords.length);
+    const proxyTrunkInst = trackInst(new THREE.InstancedMesh(trunkGeo, barkMat, localRecords.length));
+    const proxyCrownInst = trackInst(new THREE.InstancedMesh(farCanopyProxyGeo, foliageMat, localRecords.length));
     for (let j = 0; j < localRecords.length; j++) {
-      proxyTrunkInst.setMatrixAt(j, localRecords[j].matrix);
-      proxyCrownInst.setMatrixAt(j, localRecords[j].matrix);
+      _quadLocalMat.copy(localRecords[j].matrix);
+      proxyTrunkInst.setMatrixAt(j, _quadLocalMat);
+      proxyCrownInst.setMatrixAt(j, _quadLocalMat);
       proxyCrownInst.setColorAt(j, localRecords[j].tint);
     }
     proxyTrunkInst.instanceMatrix.needsUpdate = true;
@@ -537,7 +874,7 @@ export function createClearingWorld(
     proxyTrunkInst.computeBoundingSphere();
     proxyCrownInst.computeBoundingSphere();
     lowGrp.add(proxyTrunkInst, proxyCrownInst);
-    qLod.addLevel(lowGrp, 52);
+    qLod.addLevel(lowGrp, 68);
 
     group.add(qLod);
     pineQuadLods.push(qLod);
@@ -559,20 +896,13 @@ export function createClearingWorld(
       roughness: 0.92,
     }),
   );
-  const birchPositions: [number, number][] = [
-    [-7.5, -10.5],
-    [-8.8, -11.4],
-    [8.2, -9.8],
-    [10.2, -11.8],
-    [-12.5, -7.8],
-    [13.4, 2.2],
-  ];
+  const birchPositions = BIRCH_POSITIONS;
   const birchTrunkGeo = trackGeo(new THREE.CylinderGeometry(0.055, 0.15, 8.6, 7));
   const birchForkGeo = trackGeo(new THREE.CylinderGeometry(0.014, 0.046, 2.7, 5));
   const birchTwigGeo = trackGeo(new THREE.CylinderGeometry(0.006, 0.016, 1.35, 4));
-  const birchTrunksInst = new THREE.InstancedMesh(birchTrunkGeo, birchMat, birchPositions.length);
-  const birchForksInst = new THREE.InstancedMesh(birchForkGeo, birchMat, birchPositions.length * 5);
-  const birchTwigsInst = new THREE.InstancedMesh(birchTwigGeo, birchTwigMat, birchPositions.length * 5);
+  const birchTrunksInst = trackInst(new THREE.InstancedMesh(birchTrunkGeo, birchMat, birchPositions.length));
+  const birchForksInst = trackInst(new THREE.InstancedMesh(birchForkGeo, birchMat, birchPositions.length * 5));
+  const birchTwigsInst = trackInst(new THREE.InstancedMesh(birchTwigGeo, birchTwigMat, birchPositions.length * 5));
   birchTrunksInst.castShadow = !isSoftwareGl;
 
   let forkIdx = 0;
@@ -632,7 +962,7 @@ export function createClearingWorld(
   // =========================================================================
   // 7. Swaying Bog Reeds (Near Multi-Seg + Outer Low-Poly + Hero Wind Culling)
   // =========================================================================
-  const REED_COUNT = 340;
+  const REED_COUNT = 440;
   const reedGeoNear = trackGeo(new THREE.CylinderGeometry(0.012, 0.032, 1.18, 4, 3));
   reedGeoNear.translate(0, 0.59, 0);
   const reedGeoFar = trackGeo(new THREE.CylinderGeometry(0.014, 0.032, 1.18, 3, 1));
@@ -649,6 +979,7 @@ export function createClearingWorld(
       metalness: 0.02,
     }),
   );
+  reedMat.customProgramCacheKey = () => 'vedun_wind_reed_v1';
   reedMat.onBeforeCompile = (shader) => {
     shader.uniforms.uTime = windUniforms.uTime;
     shader.uniforms.uHeroPos = windUniforms.uHeroPos;
@@ -678,11 +1009,15 @@ export function createClearingWorld(
     let rx = 0;
     let rz = 0;
     for (let attempt = 0; attempt < 6; attempt++) {
-      rz = rng.range(-20, 9);
+      rz = rng.range(-38, 28);
       const curveX = 2.6 + Math.sin(rz * 0.14) * 3.2;
       const bankSide = i % 2 === 0 ? -1 : 1;
       rx = curveX + bankSide * rng.range(1.1, 3.8);
-      if (Math.hypot(rx - 2.3, rz - 3.8) > 2.6 && Math.hypot(rx - fireX, rz - fireZ) > 1.8) break;
+      const dBrX = rx - 2.3;
+      const dBrZ = rz - 3.8;
+      const dFiX = rx - fireX;
+      const dFiZ = rz - fireZ;
+      if (dBrX * dBrX + dBrZ * dBrZ > 6.76 && dFiX * dFiX + dFiZ * dFiZ > 3.24) break;
     }
     const ry = groundHeightAt(rx, rz) - 0.05;
     dummy.position.set(rx, ry, rz);
@@ -694,7 +1029,7 @@ export function createClearingWorld(
       matrix: dummy.matrix.clone(),
       tint: new THREE.Color().setHSL(0.24 + rng.range(-0.04, 0.04), 0.24, 0.22 + rng.range(-0.05, 0.06)),
     };
-    if (Math.hypot(rx, rz) <= 13) nearReeds.push(rRec);
+    if (rx * rx + rz * rz <= 169) nearReeds.push(rRec);
     else farReeds.push(rRec);
   }
   for (const [list, geo] of [
@@ -702,7 +1037,7 @@ export function createClearingWorld(
     [farReeds, reedGeoFar],
   ] as const) {
     if (list.length === 0) continue;
-    const inst = new THREE.InstancedMesh(geo, reedMat, list.length);
+    const inst = trackInst(new THREE.InstancedMesh(geo, reedMat, list.length));
     for (let i = 0; i < list.length; i++) {
       inst.setMatrixAt(i, list[i].matrix);
       inst.setColorAt(i, list[i].tint);
@@ -713,8 +1048,30 @@ export function createClearingWorld(
     group.add(inst);
   }
 
+  // Velvety dark cattail seed heads on near bog reeds
+  if (nearReeds.length > 0) {
+    const cattailGeo = trackGeo(new THREE.CylinderGeometry(0.032, 0.03, 0.19, 6));
+    cattailGeo.translate(0, 1.04, 0);
+    const cattailMat = trackMat(
+      new THREE.MeshStandardMaterial({
+        color: 0x3b2618,
+        roughness: 0.94,
+      }),
+    );
+    cattailMat.customProgramCacheKey = () => 'vedun_wind_reed_v1';
+    cattailMat.onBeforeCompile = reedMat.onBeforeCompile;
+    const cattailCount = Math.ceil(nearReeds.length * 0.45);
+    const cattailInst = trackInst(new THREE.InstancedMesh(cattailGeo, cattailMat, cattailCount));
+    for (let i = 0; i < cattailCount; i++) {
+      cattailInst.setMatrixAt(i, nearReeds[i * 2 % nearReeds.length].matrix);
+    }
+    cattailInst.instanceMatrix.needsUpdate = true;
+    cattailInst.computeBoundingSphere();
+    group.add(cattailInst);
+  }
+
   // Subtle damp-woodland mushroom caps near shrine & fallen logs
-  const FUNGI_COUNT = 18;
+  const FUNGI_COUNT = 32;
   const fungiGeo = trackGeo(new THREE.SphereGeometry(0.065, 7, 5, 0, Math.PI * 2, 0, Math.PI * 0.52));
   fungiGeo.translate(0, 0.04, 0);
   const fungiMat = trackMat(
@@ -725,10 +1082,10 @@ export function createClearingWorld(
       roughness: 0.72,
     }),
   );
-  const fungiInst = new THREE.InstancedMesh(fungiGeo, fungiMat, FUNGI_COUNT);
+  const fungiInst = trackInst(new THREE.InstancedMesh(fungiGeo, fungiMat, FUNGI_COUNT));
   for (let i = 0; i < FUNGI_COUNT; i++) {
     const a = rng.range(0, Math.PI * 2);
-    const r = rng.range(3.0, 14.5);
+    const r = rng.range(3.0, 34.0);
     const fx = Math.cos(a) * r;
     const fz = Math.sin(a) * r - 5;
     dummy.position.set(fx, groundHeightAt(fx, fz) - 0.01, fz);
@@ -742,23 +1099,26 @@ export function createClearingWorld(
   group.add(fungiInst);
 
   // =========================================================================
-  // 7b. Instanced Moss-Covered Boulders, Curved Multi-Blade Bog Grass & Fallen Leaves
+  // 7b. Instanced Stratified Granite & Moss Boulders + Satellite Outcrop Cobbles
   // =========================================================================
-  // Mossy boulders & shoreline pebbles (vertex-perturbed dodecahedron with granite/moss vertex tint)
-  const ROCK_COUNT = 58;
-  const mossRockGeo = trackGeo(new THREE.DodecahedronGeometry(0.38, 1));
+  const mossRockGeo = trackGeo(new THREE.IcosahedronGeometry(0.41, 2));
   const mrPos = mossRockGeo.attributes.position;
   const mrCol = new Float32Array(mrPos.count * 3);
-  const cGranite = new THREE.Color(0x474a49);
-  const cRockMoss = new THREE.Color(0x3a4d34);
+  const cGranite = new THREE.Color(0xc4cdc6);
+  const cQuartz = new THREE.Color(0xe5ebe3);
+  const cRockMoss = new THREE.Color(0x7c9c5c);
   for (let i = 0; i < mrPos.count; i++) {
     const vx = mrPos.getX(i);
     const vy = mrPos.getY(i);
     const vz = mrPos.getZ(i);
-    const n = 0.84 + 0.24 * Math.sin(vx * 7.3 + vz * 5.1) * Math.cos(vy * 6.4);
-    mrPos.setXYZ(i, vx * n, vy * (vy > 0 ? 0.72 * n : 0.55), vz * n);
-    const mossBlend = Math.max(0, Math.min(1, (vy + 0.06) * 2.1));
-    cTmp.copy(cGranite).lerp(cRockMoss, mossBlend);
+    const strata = 0.88 + 0.16 * Math.sin(vx * 6.4 + vz * 4.8) * Math.cos(vy * 5.6);
+    const ridge = 0.05 * Math.cos(vy * 13.5 + vx * 3.9);
+    const warp = strata + ridge;
+    const ny = vy > 0 ? vy * (0.76 * warp) : vy * (0.58 * strata);
+    mrPos.setXYZ(i, vx * warp, ny, vz * warp);
+    const crestBlend = Math.max(0, Math.min(1, ridge * 10 + 0.35));
+    const mossBlend = Math.max(0, Math.min(1, (vy + 0.04) * 2.15));
+    cTmp.copy(cGranite).lerp(cQuartz, crestBlend * 0.45).lerp(cRockMoss, mossBlend * 0.68);
     mrCol[i * 3] = cTmp.r;
     mrCol[i * 3 + 1] = cTmp.g;
     mrCol[i * 3 + 2] = cTmp.b;
@@ -767,45 +1127,82 @@ export function createClearingWorld(
   mossRockGeo.computeVertexNormals();
 
   const mossRockMat = trackMat(
-    new THREE.MeshStandardMaterial({
-      color: 0xffffff,
-      vertexColors: true,
-      map: textures.stoneAlbedo,
-      normalMap: textures.stoneNormal,
-      roughness: 0.88,
-      metalness: 0.04,
-      flatShading: true,
-    }),
+    applyPbrRimSheen(
+      new THREE.MeshStandardMaterial({
+        color: 0xf0f4ee,
+        vertexColors: true,
+        map: textures.stoneAlbedo,
+        normalMap: textures.stoneNormal,
+        normalScale: new THREE.Vector2(1.35, 1.35),
+        roughness: 0.78,
+        metalness: 0.05,
+        emissive: 0x1b211d,
+        emissiveIntensity: 0.22,
+      }),
+      { colorHex: 0xaac29c, strength: 0.28, power: 2.6 },
+    ),
   );
-  const mossRocksInst = new THREE.InstancedMesh(mossRockGeo, mossRockMat, ROCK_COUNT);
+  const rockPlacements = generateMossRockPlacements(seed);
+  const mossRocksInst = trackInst(new THREE.InstancedMesh(mossRockGeo, mossRockMat, rockPlacements.length));
   mossRocksInst.castShadow = !isSoftwareGl;
   mossRocksInst.receiveShadow = !isSoftwareGl;
-  for (let i = 0; i < ROCK_COUNT; i++) {
-    const ang = rng.range(0, Math.PI * 2);
-    const dist = i < 20 ? rng.range(4.2, 13.5) : rng.range(13.5, 25.0);
-    const rx = Math.cos(ang) * dist;
-    const rz = Math.sin(ang) * dist - 4.0;
-    // Keep campfire hearth & spawn clear
-    if (Math.hypot(rx - fireX, rz - fireZ) < 2.2 || Math.hypot(rx, rz - 4.5) < 2.1) {
-      dummy.position.set(rx + 6.5, groundHeightAt(rx + 6.5, rz) - 0.08, rz);
-    } else {
-      dummy.position.set(rx, groundHeightAt(rx, rz) - 0.07, rz);
-    }
-    dummy.rotation.set(rng.range(-0.2, 0.2), rng.range(0, Math.PI * 2), rng.range(-0.2, 0.2));
-    const rs = rng.range(0.55, 1.55);
-    dummy.scale.set(rs * rng.range(0.85, 1.3), rs * rng.range(0.6, 1.0), rs * rng.range(0.85, 1.3));
+  const cobblePlacements: Array<{ x: number; y: number; z: number; rx: number; ry: number; rz: number; s: number; hue: number; light: number }> = [];
+  for (let i = 0; i < rockPlacements.length; i++) {
+    const rp = rockPlacements[i];
+    dummy.position.set(rp.x, rp.y, rp.z);
+    dummy.rotation.set(rp.rx, rp.ry, rp.rz);
+    dummy.scale.set(rp.sx, rp.sy, rp.sz);
     dummy.updateMatrix();
     mossRocksInst.setMatrixAt(i, dummy.matrix);
-    tint.setHSL(0.28 + rng.range(-0.04, 0.04), 0.12, 0.85 + rng.range(-0.15, 0.15));
+    tint.setHSL(rp.hue, 0.14, Math.min(0.98, rp.light + 0.08));
     mossRocksInst.setColorAt(i, tint);
+    // Nest 2 low satellite granite cobbles well inside large boulder footprints (never protruding past collider)
+    if (rp.colliderRadius >= 0.42) {
+      for (let c = 0; c < 2; c++) {
+        const ang = rp.ry + c * 2.15 + 0.4;
+        const off = rp.colliderRadius * 0.48;
+        const cx = rp.x + Math.cos(ang) * off;
+        const cz = rp.z + Math.sin(ang) * off;
+        cobblePlacements.push({
+          x: cx,
+          y: groundHeightAt(cx, cz) - 0.03,
+          z: cz,
+          rx: rp.rx * 0.5,
+          ry: ang,
+          rz: rp.rz * 0.5,
+          s: 0.34 + c * 0.1,
+          hue: rp.hue,
+          light: Math.min(0.98, rp.light + 0.1),
+        });
+      }
+    }
   }
   mossRocksInst.instanceMatrix.needsUpdate = true;
   if (mossRocksInst.instanceColor) mossRocksInst.instanceColor.needsUpdate = true;
   mossRocksInst.computeBoundingSphere();
   group.add(mossRocksInst);
 
+  if (cobblePlacements.length > 0) {
+    const cobblesInst = trackInst(new THREE.InstancedMesh(mossRockGeo, mossRockMat, cobblePlacements.length));
+    cobblesInst.receiveShadow = !isSoftwareGl;
+    for (let i = 0; i < cobblePlacements.length; i++) {
+      const cp = cobblePlacements[i];
+      dummy.position.set(cp.x, cp.y, cp.z);
+      dummy.rotation.set(cp.rx, cp.ry, cp.rz);
+      dummy.scale.set(cp.s * 1.1, cp.s * 0.65, cp.s * 0.95);
+      dummy.updateMatrix();
+      cobblesInst.setMatrixAt(i, dummy.matrix);
+      tint.setHSL(cp.hue, 0.14, cp.light);
+      cobblesInst.setColorAt(i, tint);
+    }
+    cobblesInst.instanceMatrix.needsUpdate = true;
+    if (cobblesInst.instanceColor) cobblesInst.instanceColor.needsUpdate = true;
+    cobblesInst.computeBoundingSphere();
+    group.add(cobblesInst);
+  }
+
   // Curved multi-blade bog grass tufts (Near 3-segment arched + Outer THREE.LOD + Hero wind distance cull)
-  const GRASS_COUNT = 460;
+  const GRASS_COUNT = 780;
   const buildGrassTuftGeo = (heightSegs: number): THREE.BufferGeometry => {
     const b1 = new THREE.PlaneGeometry(0.18, 0.44, 1, heightSegs);
     b1.translate(0, 0.22, 0);
@@ -869,6 +1266,7 @@ export function createClearingWorld(
       side: THREE.DoubleSide,
     }),
   );
+  grassMat.customProgramCacheKey = () => 'vedun_wind_grass_v1';
   grassMat.onBeforeCompile = (shader) => {
     shader.uniforms.uTime = windUniforms.uTime;
     shader.uniforms.uHeroPos = windUniforms.uHeroPos;
@@ -895,13 +1293,17 @@ export function createClearingWorld(
     let gz = 0;
     for (let attempt = 0; attempt < 6; attempt++) {
       const a = rng.range(0, Math.PI * 2);
-      const rad = rng.range(1.6, 22.0);
+      const rad = rng.range(1.6, 56.0);
       gx = Math.cos(a) * rad;
       gz = Math.sin(a) * rad - 4.0;
+      const gFx = gx - fireX;
+      const gFz = gz - fireZ;
+      const gBx = gx - 2.3;
+      const gBz = gz - 3.8;
       if (
         channelDepthAt(gx, gz) < 0.06 &&
-        Math.hypot(gx - fireX, gz - fireZ) > 1.7 &&
-        Math.hypot(gx - 2.3, gz - 3.8) > 2.5
+        gFx * gFx + gFz * gFz > 2.89 &&
+        gBx * gBx + gBz * gBz > 6.25
       )
         break;
     }
@@ -914,7 +1316,7 @@ export function createClearingWorld(
       matrix: dummy.matrix.clone(),
       tint: new THREE.Color().setHSL(0.24 + rng.range(-0.05, 0.05), 0.28 + rng.range(-0.06, 0.08), 0.78 + rng.range(-0.18, 0.18)),
     };
-    if (Math.hypot(gx, gz) <= 13) {
+    if (gx * gx + gz * gz <= 169) {
       nearGrass.push(rec);
     } else {
       const q = (gx >= 0 ? 1 : 0) + (gz >= -4 ? 2 : 0);
@@ -923,7 +1325,7 @@ export function createClearingWorld(
   }
 
   if (nearGrass.length > 0) {
-    const nearGrassInst = new THREE.InstancedMesh(grassTuftGeoNear, grassMat, nearGrass.length);
+    const nearGrassInst = trackInst(new THREE.InstancedMesh(grassTuftGeoNear, grassMat, nearGrass.length));
     nearGrassInst.receiveShadow = !isSoftwareGl;
     for (let i = 0; i < nearGrass.length; i++) {
       nearGrassInst.setMatrixAt(i, nearGrass[i].matrix);
@@ -937,10 +1339,10 @@ export function createClearingWorld(
 
   const grassQuadLods: THREE.LOD[] = [];
   const grassQuadCenters: [number, number][] = [
-    [-14, -14],
-    [14, -14],
-    [-14, 10],
-    [14, 10],
+    [-32, -32],
+    [32, -32],
+    [-32, 24],
+    [32, 24],
   ];
   for (let q = 0; q < 4; q++) {
     const list = outerGrassQuads[q];
@@ -949,14 +1351,15 @@ export function createClearingWorld(
     const gLod = new THREE.LOD();
     gLod.position.set(qx, 0, qz);
 
+    const _grassLocalMat = new THREE.Matrix4();
     const buildGrassBatch = (geo: THREE.BufferGeometry) => {
-      const inst = new THREE.InstancedMesh(geo, grassMat, list.length);
+      const inst = trackInst(new THREE.InstancedMesh(geo, grassMat, list.length));
       inst.receiveShadow = !isSoftwareGl;
       for (let i = 0; i < list.length; i++) {
-        const m = list[i].matrix.clone();
-        m.elements[12] -= qx;
-        m.elements[14] -= qz;
-        inst.setMatrixAt(i, m);
+        _grassLocalMat.copy(list[i].matrix);
+        _grassLocalMat.elements[12] -= qx;
+        _grassLocalMat.elements[14] -= qz;
+        inst.setMatrixAt(i, _grassLocalMat);
         inst.setColorAt(i, list[i].tint);
       }
       inst.instanceMatrix.needsUpdate = true;
@@ -972,7 +1375,7 @@ export function createClearingWorld(
   }
 
   // Scattered fallen autumn/bog leaves around birches, shrine & trails
-  const LEAF_COUNT = 160;
+  const LEAF_COUNT = 290;
   const leafGeo = trackGeo(new THREE.PlaneGeometry(0.14, 0.09, 1, 1));
   leafGeo.rotateX(-Math.PI / 2);
   const leafMat = trackMat(
@@ -983,10 +1386,10 @@ export function createClearingWorld(
       side: THREE.DoubleSide,
     }),
   );
-  const leafInst = new THREE.InstancedMesh(leafGeo, leafMat, LEAF_COUNT);
+  const leafInst = trackInst(new THREE.InstancedMesh(leafGeo, leafMat, LEAF_COUNT));
   for (let i = 0; i < LEAF_COUNT; i++) {
     const a = rng.range(0, Math.PI * 2);
-    const rad = rng.range(1.4, 18.0);
+    const rad = rng.range(1.4, 48.0);
     const lx = Math.cos(a) * rad;
     const lz = Math.sin(a) * rad - 4.5;
     const ly = groundHeightAt(lx, lz) + 0.025;
@@ -1118,26 +1521,307 @@ export function createClearingWorld(
   smokePoints.frustumCulled = false;
   group.add(smokePoints);
 
+  // =========================================================================
+  // 10. 64x64m Chunked InstancedMesh World Flora Streamer (220m World)
+  // =========================================================================
+  const splitSeeds = createSplitSeeds(seed);
+  const chunkGroupRoot = new THREE.Group();
+  group.add(chunkGroupRoot);
+
+  const chunkWoodMat = woodMat;
+  const chunkLeafMat = foliageMat;
+  const chunkHayMat = trackMat(new THREE.MeshStandardMaterial({ color: 0x8f7a49, roughness: 0.94 }));
+  const chunkCrookedCanopy = trackGeo(new THREE.ConeGeometry(1.9, 4.8, 7, 2));
+  chunkCrookedCanopy.translate(0.18, 4.6, 0);
+  const chunkDryTrunk = trackGeo(new THREE.CylinderGeometry(0.1, 0.24, 5.2, 6));
+  chunkDryTrunk.translate(0, 2.6, 0);
+  const chunkBushGeo = trackGeo(new THREE.DodecahedronGeometry(0.75, 0));
+  chunkBushGeo.translate(0, 0.55, 0);
+  const chunkStumpGeo = trackGeo(new THREE.CylinderGeometry(0.26, 0.36, 0.65, 7));
+  chunkStumpGeo.translate(0, 0.32, 0);
+  const chunkHayGeo = trackGeo(new THREE.ConeGeometry(1.35, 2.0, 8));
+  chunkHayGeo.translate(0, 0.98, 0);
+  const chunkCrossPostGeo = trackGeo(new THREE.BoxGeometry(0.12, 1.9, 0.12));
+  chunkCrossPostGeo.translate(0, 0.95, 0);
+
+  interface BuiltChunk {
+    key: string;
+    cx: number;
+    cz: number;
+    grp: THREE.Group;
+    speciesCounts: Partial<Record<FloraSpecies, number>>;
+    totalFlora: number;
+  }
+  const MAX_CACHED_CHUNKS = isSoftwareGl ? 10 : 18;
+  const builtChunks = new Map<string, BuiltChunk>();
+  const injectedClusters: THREE.Mesh[] = [];
+  let lastCenterCx = Number.NaN;
+  let lastCenterCz = Number.NaN;
+  let activeDeck: FolkloreDeckId = 'slavic';
+  const pendingChunkQueue: { cx: number; cz: number; key: string }[] = [];
+  const pendingChunkKeys = new Set<string>();
+  const activeChunkKeys = new Set<string>();
+  const _chunkColorScratch = new THREE.Color();
+  const _chunkSpeciesBuckets = new Map<FloraSpecies, ReturnType<typeof generateChunkFlora>>();
+
+  const disposeChunk = (ch: BuiltChunk) => {
+    chunkGroupRoot.remove(ch.grp);
+    for (let i = 0; i < ch.grp.children.length; i++) {
+      const child = ch.grp.children[i];
+      if (child instanceof THREE.InstancedMesh) {
+        child.dispose();
+      }
+    }
+  };
+
+  const buildChunk = (cx: number, cz: number, key: string): BuiltChunk => {
+    const grp = new THREE.Group();
+    const specs = generateChunkFlora(cx, cz, splitSeeds.floraSeed, activeDeck);
+    for (const arr of _chunkSpeciesBuckets.values()) {
+      arr.length = 0;
+    }
+    const speciesCounts: Partial<Record<FloraSpecies, number>> = {};
+
+    for (let i = 0; i < specs.length; i++) {
+      const s = specs[i];
+      // Skip inner 34m clearing where hand-crafted inner pines & huts live
+      if (s.x * s.x + s.z * s.z < 1156) continue;
+      let arr = _chunkSpeciesBuckets.get(s.species);
+      if (!arr) {
+        arr = [];
+        _chunkSpeciesBuckets.set(s.species, arr);
+      }
+      arr.push(s);
+      speciesCounts[s.species] = (speciesCounts[s.species] ?? 0) + 1;
+    }
+
+    const colorScratch = _chunkColorScratch;
+    for (const [species, list] of _chunkSpeciesBuckets.entries()) {
+      if (list.length === 0) continue;
+      if (species === 'spruce_straight' || species === 'spruce_crooked' || species === 'willow' || species === 'alder') {
+        const trunks = new THREE.InstancedMesh(trunkGeo, chunkWoodMat, list.length);
+        const crowns = new THREE.InstancedMesh(
+          species === 'spruce_crooked' ? chunkCrookedCanopy : farCanopyProxyGeo,
+          chunkLeafMat,
+          list.length,
+        );
+        for (let i = 0; i < list.length; i++) {
+          const item = list[i];
+          const gy = groundHeightAt(item.x, item.z) - 0.14;
+          dummy.position.set(item.x, gy, item.z);
+          dummy.rotation.set(item.tiltX, item.yaw, item.tiltZ);
+          dummy.scale.setScalar(item.scale);
+          dummy.updateMatrix();
+          trunks.setMatrixAt(i, dummy.matrix);
+          crowns.setMatrixAt(i, dummy.matrix);
+          const baseHue = species === 'willow' ? 0.28 : species === 'alder' ? 0.32 : 0.36;
+          colorScratch.setHSL(baseHue + item.tintDelta * 0.4, 0.2, 0.16 + item.tintDelta);
+          crowns.setColorAt(i, colorScratch);
+        }
+        trunks.instanceMatrix.needsUpdate = true;
+        crowns.instanceMatrix.needsUpdate = true;
+        if (crowns.instanceColor) crowns.instanceColor.needsUpdate = true;
+        trunks.computeBoundingSphere();
+        crowns.computeBoundingSphere();
+        grp.add(trunks, crowns);
+      } else if (species === 'birch') {
+        const birches = new THREE.InstancedMesh(birchTrunkGeo, birchMat, list.length);
+        for (let i = 0; i < list.length; i++) {
+          const item = list[i];
+          const gy = groundHeightAt(item.x, item.z) + 4.1 * item.scale;
+          dummy.position.set(item.x, gy, item.z);
+          dummy.rotation.set(item.tiltX, item.yaw, item.tiltZ);
+          dummy.scale.setScalar(item.scale);
+          dummy.updateMatrix();
+          birches.setMatrixAt(i, dummy.matrix);
+        }
+        birches.instanceMatrix.needsUpdate = true;
+        birches.computeBoundingSphere();
+        grp.add(birches);
+      } else {
+        const geo =
+          species === 'spruce_dry'
+            ? chunkDryTrunk
+            : species === 'stump'
+              ? chunkStumpGeo
+              : species === 'haystack'
+                ? chunkHayGeo
+                : species === 'cross'
+                  ? chunkCrossPostGeo
+                  : species === 'reed'
+                    ? reedGeoFar
+                    : chunkBushGeo;
+        const mat =
+          species === 'haystack'
+            ? chunkHayMat
+            : species === 'bush' || species === 'reed'
+              ? chunkLeafMat
+              : chunkWoodMat;
+        const inst = new THREE.InstancedMesh(geo, mat, list.length);
+        for (let i = 0; i < list.length; i++) {
+          const item = list[i];
+          const gy = groundHeightAt(item.x, item.z) - 0.06;
+          dummy.position.set(item.x, gy, item.z);
+          dummy.rotation.set(
+            species === 'felled_log' ? Math.PI / 2 : item.tiltX,
+            item.yaw,
+            item.tiltZ,
+          );
+          dummy.scale.setScalar(item.scale);
+          dummy.updateMatrix();
+          inst.setMatrixAt(i, dummy.matrix);
+          if (mat === chunkLeafMat) {
+            colorScratch.setHSL(0.3 + item.tintDelta, 0.22, 0.18 + item.tintDelta);
+            inst.setColorAt(i, colorScratch);
+          }
+        }
+        inst.instanceMatrix.needsUpdate = true;
+        if (inst.instanceColor) inst.instanceColor.needsUpdate = true;
+        inst.computeBoundingSphere();
+        grp.add(inst);
+      }
+    }
+    chunkGroupRoot.add(grp);
+    return { key, cx, cz, grp, speciesCounts, totalFlora: specs.length };
+  };
+
+  const evictStaleChunks = () => {
+    if (builtChunks.size <= MAX_CACHED_CHUNKS) return;
+    for (const [k, ch] of builtChunks.entries()) {
+      if (builtChunks.size <= MAX_CACHED_CHUNKS) break;
+      if (!ch.grp.visible) {
+        disposeChunk(ch);
+        builtChunks.delete(k);
+      }
+    }
+  };
+
+  const syncChunksAround = (heroX: number, heroZ: number, immediateCenterOnly = false) => {
+    const cx = Math.floor(heroX / CHUNK_SIZE);
+    const cz = Math.floor(heroZ / CHUNK_SIZE);
+    if (cx !== lastCenterCx || cz !== lastCenterCz) {
+      lastCenterCx = cx;
+      lastCenterCz = cz;
+      const desired = spiralChunkCoords(heroX, heroZ, isSoftwareGl ? 1 : 2);
+      activeChunkKeys.clear();
+      for (let i = 0; i < desired.length; i++) {
+        const d = desired[i];
+        activeChunkKeys.add(d.key);
+        const existing = builtChunks.get(d.key);
+        if (existing) {
+          existing.grp.visible = true;
+          // Refresh LRU order in Map
+          builtChunks.delete(d.key);
+          builtChunks.set(d.key, existing);
+        } else if (i === 0 && immediateCenterOnly) {
+          const chunk = buildChunk(d.cx, d.cz, d.key);
+          builtChunks.set(d.key, chunk);
+        } else if (!pendingChunkKeys.has(d.key)) {
+          pendingChunkQueue.push(d);
+          pendingChunkKeys.add(d.key);
+        }
+      }
+      for (const [k, ch] of builtChunks.entries()) {
+        if (!activeChunkKeys.has(k)) {
+          ch.grp.visible = false;
+        }
+      }
+      evictStaleChunks();
+    }
+    // Build at most 1 queued chunk per frame to eliminate chunk-crossing frame spikes
+    if (pendingChunkQueue.length > 0) {
+      const next = pendingChunkQueue.shift()!;
+      pendingChunkKeys.delete(next.key);
+      if (!builtChunks.has(next.key)) {
+        const chunk = buildChunk(next.cx, next.cz, next.key);
+        builtChunks.set(next.key, chunk);
+        evictStaleChunks();
+      }
+    }
+  };
+  syncChunksAround(0, 4.5, true);
+
   let drainedTarget = false;
   let drainMix = 0;
+  let lastAppliedDrainMix = -1;
+  let lastFungiTod: TodPhase | '' = '';
 
   return {
     group,
     fireLight,
     idolEmberLight: shrine.emberLight,
+    colliders: pineColliders,
     setDrained(drained) {
       drainedTarget = drained;
       if (!drained) {
         drainMix = 0;
+        lastAppliedDrainMix = 0;
         waterMesh.position.y = WATER_LEVEL;
         waterMat.opacity = 0.91;
       }
     },
+    setFolkloreDeck(deck) {
+      if (activeDeck === deck) return;
+      activeDeck = deck;
+      // Retint terrain vertex colors cleanly by cached biome + deck
+      const colAttr = terrainGeo.attributes.color as THREE.BufferAttribute;
+      const tints = [
+        getDeckTerrainTint('okolitsa', deck),
+        getDeckTerrainTint('dense_forest', deck),
+        getDeckTerrainTint('barrow_mire', deck),
+        getDeckTerrainTint('field_road', deck),
+      ];
+      for (let i = 0; i < tPos.count; i++) {
+        const tintM = tints[terrainBiomes[i]];
+        colAttr.setXYZ(
+          i,
+          Math.min(1, baseTerrainColors[i * 3] * tintM.r),
+          Math.min(1, baseTerrainColors[i * 3 + 1] * tintM.g),
+          Math.min(1, baseTerrainColors[i * 3 + 2] * tintM.b),
+        );
+      }
+      colAttr.needsUpdate = true;
+      // Clear & dispose cached chunks so staggered queue rebuilds flora cleanly with the chosen deck
+      for (const ch of builtChunks.values()) {
+        disposeChunk(ch);
+      }
+      builtChunks.clear();
+      pendingChunkQueue.length = 0;
+      pendingChunkKeys.clear();
+      lastCenterCx = Number.NaN;
+      lastCenterCz = Number.NaN;
+    },
+    applyKtx2Overrides(overrides) {
+      if (overrides.mudAlbedo) {
+        terrainMat.map = overrides.mudAlbedo;
+        terrainMat.needsUpdate = true;
+      }
+      if (overrides.woodAlbedo) {
+        woodMat.map = overrides.woodAlbedo;
+        woodMat.needsUpdate = true;
+        barkMat.map = overrides.woodAlbedo;
+        barkMat.needsUpdate = true;
+        proxyWallMat.map = overrides.woodAlbedo;
+        proxyWallMat.needsUpdate = true;
+      }
+      if (overrides.stoneAlbedo) {
+        stoneMat.map = overrides.stoneAlbedo;
+        stoneMat.needsUpdate = true;
+        mossRockMat.map = overrides.stoneAlbedo;
+        mossRockMat.needsUpdate = true;
+      }
+    },
     update(elapsed, fireBaseIntensity, tod, heroX = 0, heroZ = 0) {
       const targetMix = drainedTarget ? 1 : 0;
-      drainMix += (targetMix - drainMix) * 0.045;
-      waterMesh.position.y = WATER_LEVEL + (-0.56 - WATER_LEVEL) * drainMix;
-      waterMat.opacity = 0.91 - 0.16 * drainMix;
+      if (Math.abs(targetMix - drainMix) > 1e-4 || drainMix !== lastAppliedDrainMix) {
+        drainMix += (targetMix - drainMix) * 0.045;
+        if (Math.abs(targetMix - drainMix) <= 1e-4) drainMix = targetMix;
+        lastAppliedDrainMix = drainMix;
+        waterMesh.position.y = WATER_LEVEL + (-0.56 - WATER_LEVEL) * drainMix;
+        waterMat.opacity = 0.91 - 0.16 * drainMix;
+      }
+
+      syncChunksAround(heroX, heroZ);
 
       const flicker = 0.88 + Math.sin(elapsed * 9.3) * 0.08 + Math.sin(elapsed * 16.7) * 0.05;
       fireLight.intensity = fireBaseIntensity * flicker;
@@ -1152,19 +1836,68 @@ export function createClearingWorld(
       windUniforms.uHeroPos.value.set(heroX, 0, heroZ);
       sparkUniforms.uTime.value = elapsed;
       smokeUniforms.uTime.value = elapsed;
-      fungiMat.emissiveIntensity = tod === 'night' ? 0.95 : tod === 'dusk' ? 0.62 : 0.28;
+      if (tod !== lastFungiTod) {
+        lastFungiTod = tod;
+        fungiMat.emissiveIntensity = tod === 'night' ? 0.95 : tod === 'dusk' ? 0.62 : 0.28;
+      }
+      perunCrystal.rotation.y = elapsed * 0.85;
+      perunCrystal.position.y = 1.05 + Math.sin(elapsed * 2.1) * 0.08;
+      amberRuneMat.emissiveIntensity = (tod === 'night' ? 1.9 : 1.35) + Math.sin(elapsed * 3.0) * 0.25;
 
+      const nearVillage = heroX * heroX + heroZ * heroZ < 1764;
       shrine.update(elapsed, fireBaseIntensity);
-      barrow.update(elapsed, tod);
-      hutLeft.update(elapsed, tod);
-      hutRight.update(elapsed, tod);
-      hutFar.update(elapsed, tod);
+      const bdx = heroX + 8.5;
+      const bdz = heroZ + 15;
+      if (bdx * bdx + bdz * bdz < 1764) barrow.update(elapsed, tod);
+      if (nearVillage) {
+        hutLeft.update(elapsed, tod);
+        hutRight.update(elapsed, tod);
+      }
+      const fdx = heroX + 19.5;
+      const fdz = heroZ - 6;
+      if (fdx * fdx + fdz * fdz < 1764) hutFar.update(elapsed, tod);
+    },
+    getLocalDominantFloraRatio(heroX, heroZ) {
+      const c = getChunkCoord(heroX, heroZ);
+      const chunk = builtChunks.get(`${c.cx},${c.cz}`);
+      if (!chunk || chunk.totalFlora <= 0) return 0;
+      let maxCount = 0;
+      for (const sp in chunk.speciesCounts) {
+        const cnt = chunk.speciesCounts[sp as FloraSpecies];
+        if (typeof cnt === 'number' && cnt > maxCount) maxCount = cnt;
+      }
+      return maxCount / chunk.totalFlora;
+    },
+    injectDiversityCluster(heroX, heroZ) {
+      // Spawn an immediate mixed birch + bush mini-cluster 12m ahead on [density] trigger (capped at 12)
+      if (injectedClusters.length >= 12) {
+        const oldest = injectedClusters.shift();
+        if (oldest) group.remove(oldest);
+      }
+      const bx = heroX + Math.sin(CHUNK_SIZE) * 11;
+      const bz = heroZ - 11;
+      const gy = groundHeightAt(bx, bz);
+      const m = new THREE.Mesh(chunkBushGeo, chunkLeafMat);
+      m.position.set(bx, gy, bz);
+      group.add(m);
+      injectedClusters.push(m);
     },
     updateLods: (() => {
       let lodFrame = 0;
+      let lastCamX = Number.NaN;
+      let lastCamY = Number.NaN;
+      let lastCamZ = Number.NaN;
       return (camera: THREE.Camera) => {
+        const cp = camera.position;
+        const dx = cp.x - lastCamX;
+        const dy = cp.y - lastCamY;
+        const dz = cp.z - lastCamZ;
+        if (!(dx * dx + dy * dy + dz * dz >= 0.25)) return;
+        lastCamX = cp.x;
+        lastCamY = cp.y;
+        lastCamZ = cp.z;
         hutFarLod.update(camera);
-        if ((lodFrame++ & 3) === 0) {
+        if ((lodFrame++ & 3) === 0 || lodFrame === 1) {
           for (let i = 0; i < pineQuadLods.length; i++) {
             pineQuadLods[i].update(camera);
           }
@@ -1175,8 +1908,18 @@ export function createClearingWorld(
       };
     })(),
     dispose() {
+      for (const ch of builtChunks.values()) disposeChunk(ch);
+      builtChunks.clear();
+      pendingChunkQueue.length = 0;
+      pendingChunkKeys.clear();
+      for (const m of injectedClusters) group.remove(m);
+      injectedClusters.length = 0;
+      pineQuadLods.length = 0;
+      grassQuadLods.length = 0;
+      for (const im of instancedMeshes) im.dispose();
       for (const g of geometries) g.dispose();
       for (const m of materials) m.dispose();
+      group.clear();
     },
   };
 }

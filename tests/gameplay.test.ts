@@ -159,10 +159,10 @@ describe('Phase 6 core gameplay systems', () => {
     expect(pulse.discoveries).toBeGreaterThanOrEqual(1);
   });
 
-  it('test_settings_default_english_16_languages_and_mouse_right_jump', () => {
+  it('test_settings_default_english_16_languages_and_space_jump', () => {
     const def = createDefaultSettings();
     expect(def.language).toBe('en');
-    expect(def.keybinds.jump.primary).toBe('Mouse2');
+    expect(def.keybinds.jump.primary).toBe('Space');
     expect(def.keybinds.attack_light.primary).toBe('Mouse0');
     expect(LANGUAGE_OPTIONS.length).toBe(16);
 
@@ -325,15 +325,32 @@ describe('Phase 6 core gameplay systems', () => {
     expect(getTrackDisplayTitle(MUSIC_TRACKS[0], 'ru')).toBe('Путь Ведуна');
     expect(getTrackDisplayTitle(MUSIC_TRACKS[0], 'en')).toBe('Path of the Vedun');
 
-    const player = new MusicCarouselPlayer();
-    expect(player.getSnapshot().currentIndex).toBe(0);
-    player.prev();
-    expect(player.getSnapshot().currentIndex).toBe(7);
-    player.next();
-    expect(player.getSnapshot().currentIndex).toBe(0);
-    player.selectTrack(4);
-    expect(player.getSnapshot().currentIndex).toBe(4);
-    player.dispose();
+    const ordered = new MusicCarouselPlayer({ shuffle: false });
+    expect(ordered.getSnapshot().currentIndex).toBe(0);
+    ordered.prev();
+    expect(ordered.getSnapshot().currentIndex).toBe(7);
+    ordered.next();
+    expect(ordered.getSnapshot().currentIndex).toBe(0);
+    ordered.selectTrack(4);
+    expect(ordered.getSnapshot().currentIndex).toBe(4);
+    ordered.dispose();
+
+    const shuffled = new MusicCarouselPlayer({ randomFn: () => 0.37 });
+    const playOrder = shuffled.getPlayOrder();
+    expect(playOrder.length).toBe(8);
+    expect(new Set(playOrder).size).toBe(8);
+    expect(shuffled.getSnapshot().currentIndex).toBe(playOrder[0]);
+    const visited = new Set<number>([shuffled.getSnapshot().currentIndex]);
+    for (let i = 1; i < 8; i++) {
+      shuffled.next();
+      visited.add(shuffled.getSnapshot().currentIndex);
+    }
+    expect(visited.size).toBe(8);
+    shuffled.next();
+    expect(shuffled.getSnapshot().currentIndex).toBe(playOrder[0]);
+    shuffled.prev();
+    expect(shuffled.getSnapshot().currentIndex).toBe(playOrder[7]);
+    shuffled.dispose();
   });
 
   it('test_cursed_totems_purge_and_leshy_dark_bark_ward', async () => {
@@ -406,21 +423,23 @@ describe('Phase 6 core gameplay systems', () => {
     } as unknown as KeyboardEvent);
     expect(hub.isHeld('move_forward')).toBe(true);
 
-    (hub as unknown as { handleMouseDown: (e: MouseEvent) => void }).handleMouseDown({
+    (hub as unknown as { handlePointerDown: (e: PointerEvent) => void }).handlePointerDown({
       button: 2,
+      pointerType: 'mouse',
       target: canvasMock,
       clientX: 100,
       clientY: 100,
       preventDefault() {},
-    } as unknown as MouseEvent);
+    } as unknown as PointerEvent);
     expect(hub.isCameraSteering()).toBe(true);
 
-    // Simulate mousemove after RMB was released outside window/iframe (buttons === 0)
-    (hub as unknown as { handleMouseMove: (e: MouseEvent) => void }).handleMouseMove({
+    // Simulate pointermove after RMB was released outside window/iframe (buttons === 0)
+    (hub as unknown as { handlePointerMove: (e: PointerEvent) => void }).handlePointerMove({
+      pointerType: 'mouse',
       buttons: 0,
       clientX: 140,
       clientY: 110,
-    } as unknown as MouseEvent);
+    } as unknown as PointerEvent);
     expect(hub.isCameraSteering()).toBe(false);
   });
 
@@ -431,33 +450,33 @@ describe('Phase 6 core gameplay systems', () => {
     hub.setKeybinds(createDefaultSettings().keybinds);
     hub.setGameplayMouseEnabled(true);
 
-    const down = (hub as unknown as { handleMouseDown: (e: MouseEvent) => void }).handleMouseDown.bind(hub);
-    const move = (hub as unknown as { handleMouseMove: (e: MouseEvent) => void }).handleMouseMove.bind(hub);
-    const up = (hub as unknown as { handleMouseUp: (e: MouseEvent) => void }).handleMouseUp.bind(hub);
+    const down = (hub as unknown as { handlePointerDown: (e: PointerEvent) => void }).handlePointerDown.bind(hub);
+    const move = (hub as unknown as { handlePointerMove: (e: PointerEvent) => void }).handlePointerMove.bind(hub);
+    const up = (hub as unknown as { handlePointerUp: (e: PointerEvent) => void }).handlePointerUp.bind(hub);
 
-    // 1. LMB drag >= 5px enters free camera orbit WITHOUT steering hero and does NOT trigger attack on release
-    down({ button: 0, target: canvasMock, clientX: 200, clientY: 200, preventDefault() {} } as unknown as MouseEvent);
-    move({ buttons: 1, clientX: 230, clientY: 205 } as unknown as MouseEvent);
+    // 1. LMB drag >= 4px enters free camera orbit WITHOUT steering hero and does NOT trigger attack on release
+    down({ button: 0, pointerType: 'mouse', target: canvasMock, clientX: 200, clientY: 200, preventDefault() {} } as unknown as PointerEvent);
+    move({ pointerType: 'mouse', buttons: 1, clientX: 230, clientY: 205 } as unknown as PointerEvent);
     expect(hub.isCameraFreeLook()).toBe(true);
     expect(hub.isCameraSteering()).toBe(false);
     const orb = hub.consumeOrbitDelta();
     expect(orb.dx).toBe(30);
-    up({ button: 0, clientX: 230, clientY: 205 } as unknown as MouseEvent);
+    up({ button: 0, pointerType: 'mouse', clientX: 230, clientY: 205 } as unknown as PointerEvent);
     expect(hub.isCameraFreeLook()).toBe(false);
     expect(hub.consume('attack_light')).toBe(false);
 
     // 2. Quick crisp LMB tap triggers Mouse0 attack_light
-    down({ button: 0, target: canvasMock, clientX: 200, clientY: 200, preventDefault() {} } as unknown as MouseEvent);
-    up({ button: 0, clientX: 201, clientY: 200 } as unknown as MouseEvent);
+    down({ button: 0, pointerType: 'mouse', target: canvasMock, clientX: 200, clientY: 200, preventDefault() {} } as unknown as PointerEvent);
+    up({ button: 0, pointerType: 'mouse', clientX: 201, clientY: 200 } as unknown as PointerEvent);
     expect(hub.consume('attack_light')).toBe(true);
 
-    // 3. Holding LMB + RMB triggers dual-button auto-run + camera steering
-    down({ button: 0, target: canvasMock, clientX: 200, clientY: 200, preventDefault() {} } as unknown as MouseEvent);
-    down({ button: 2, target: canvasMock, clientX: 200, clientY: 200, preventDefault() {} } as unknown as MouseEvent);
+    // 3. Holding LMB + RMB triggers dual-button forward run + camera steering
+    down({ button: 0, pointerType: 'mouse', target: canvasMock, clientX: 200, clientY: 200, preventDefault() {} } as unknown as PointerEvent);
+    down({ button: 2, pointerType: 'mouse', target: canvasMock, clientX: 200, clientY: 200, preventDefault() {} } as unknown as PointerEvent);
     expect(hub.isDualMouseForward()).toBe(true);
     expect(hub.isCameraSteering()).toBe(true);
-    up({ button: 0, clientX: 200, clientY: 200 } as unknown as MouseEvent);
-    up({ button: 2, clientX: 200, clientY: 200 } as unknown as MouseEvent);
+    up({ button: 0, pointerType: 'mouse', clientX: 200, clientY: 200 } as unknown as PointerEvent);
+    up({ button: 2, pointerType: 'mouse', clientX: 200, clientY: 200 } as unknown as PointerEvent);
     expect(hub.isDualMouseForward()).toBe(false);
   });
 
@@ -1245,4 +1264,960 @@ describe('Phase 6 core gameplay systems', () => {
       expect(beast.tactic.length).toBeGreaterThan(0);
     }
   });
+
+  it('test_full_body_flight_swim_fencing_ranged_and_facial_expressions', async () => {
+    const { computeFullBodyMotion, evaluateFacialExpression } = await import('../src/systems/kinematics');
+
+    // 1. Walk/run spine counter-twist & forefoot toe roll
+    const runMotion = computeFullBodyMotion({
+      elapsed: 1.2,
+      runBlend: 1.0,
+      gaitPhase: Math.PI / 2,
+      isMoving: true,
+      isDashing: false,
+      isGrounded: true,
+      vy: 0,
+      waterDepth: 0,
+      breath: 0.2,
+      turnBank: 0.1,
+      attackPhase: 'idle',
+      attackHeavy: false,
+      comboIndex: 0,
+      castingSign: null,
+      activeAbility: null,
+      currentStance: 'idle',
+      hurtFlash: false,
+    });
+    expect(runMotion.lumbarYaw).toBeGreaterThan(0);
+    expect(runMotion.chestYaw).toBeLessThan(0);
+    expect(runMotion.toeBendR).toBeGreaterThan(0.3);
+    expect(runMotion.flightFactor).toBe(0);
+    expect(runMotion.swimFactor).toBe(0);
+
+    // 2. Aerial jump / flight poise
+    const flightMotion = computeFullBodyMotion({
+      elapsed: 2.0,
+      runBlend: 0.6,
+      gaitPhase: 0,
+      isMoving: true,
+      isDashing: false,
+      isGrounded: false,
+      vy: 6.0,
+      waterDepth: 0,
+      breath: 0,
+      turnBank: 0,
+      attackPhase: 'idle',
+      attackHeavy: false,
+      comboIndex: 0,
+      castingSign: null,
+      activeAbility: null,
+      currentStance: 'idle',
+      hurtFlash: false,
+    });
+    expect(flightMotion.flightFactor).toBe(1);
+    expect(flightMotion.flightWingSpread).toBeGreaterThan(0.4);
+    expect(flightMotion.flightPitch).toBeLessThan(0);
+
+    // 3. Creek wading / breaststroke swimming
+    const swimMotion = computeFullBodyMotion({
+      elapsed: 0.4,
+      runBlend: 0.5,
+      gaitPhase: 0,
+      isMoving: true,
+      isDashing: false,
+      isGrounded: true,
+      vy: 0,
+      waterDepth: 0.42,
+      breath: 0,
+      turnBank: 0,
+      attackPhase: 'idle',
+      attackHeavy: false,
+      comboIndex: 0,
+      castingSign: null,
+      activeAbility: null,
+      currentStance: 'idle',
+      hurtFlash: false,
+    });
+    expect(swimMotion.swimFactor).toBe(1);
+    expect(swimMotion.lumbarPitch).toBeGreaterThan(0.15);
+    expect(Math.abs(swimMotion.swimStroke)).toBeGreaterThan(0.1);
+
+    // 4. Fencing lunge & Ranged Perun aim clavicles
+    const lungeMotion = computeFullBodyMotion({
+      elapsed: 1.0,
+      runBlend: 0.8,
+      gaitPhase: 0,
+      isMoving: true,
+      isDashing: false,
+      isGrounded: true,
+      vy: 0,
+      waterDepth: 0,
+      breath: 0,
+      turnBank: 0,
+      attackPhase: 'active',
+      attackHeavy: true,
+      comboIndex: 0,
+      castingSign: null,
+      activeAbility: 'lunge',
+      currentStance: 'silver_ready',
+      hurtFlash: false,
+    });
+    expect(lungeMotion.fencingFactor).toBe(1);
+    expect(lungeMotion.clavicleProtractR).toBeGreaterThan(0.2);
+
+    const perunMotion = computeFullBodyMotion({
+      elapsed: 1.0,
+      runBlend: 0,
+      gaitPhase: 0,
+      isMoving: false,
+      isDashing: false,
+      isGrounded: true,
+      vy: 0,
+      waterDepth: 0,
+      breath: 0,
+      turnBank: 0,
+      attackPhase: 'idle',
+      attackHeavy: false,
+      comboIndex: 0,
+      castingSign: null,
+      activeAbility: 'perun',
+      currentStance: 'svarog',
+      hurtFlash: false,
+    });
+    expect(perunMotion.rangedAimFactor).toBe(1);
+    expect(perunMotion.clavicleRaiseL).toBeGreaterThan(0.1);
+    expect(perunMotion.clavicleProtractL).toBeGreaterThan(0.15);
+
+    // 5. Facial expressions: talking, hurt wince, exertion, neutral idle
+    const talkFace = evaluateFacialExpression({
+      elapsed: 0.28,
+      seedOffset: 0.5,
+      isTalking: true,
+      attackPhase: 'idle',
+      attackHeavy: false,
+      castingSign: null,
+      activeAbility: null,
+      hurtFlash: false,
+      isDashing: false,
+      isGrounded: true,
+      waterDepth: 0,
+    });
+    expect(talkFace.jawOpen).toBeGreaterThan(0);
+    expect(talkFace.lipCornerPull).toBeGreaterThan(0.2);
+
+    const hurtFace = evaluateFacialExpression({
+      elapsed: 1.1,
+      seedOffset: 0.2,
+      isTalking: false,
+      attackPhase: 'idle',
+      attackHeavy: false,
+      castingSign: null,
+      activeAbility: null,
+      hurtFlash: true,
+      isDashing: false,
+      isGrounded: true,
+      waterDepth: 0,
+    });
+    expect(hurtFace.browFurrow).toBeGreaterThan(0.7);
+    expect(hurtFace.jawOpen).toBeGreaterThan(0.6);
+    expect(hurtFace.lipCornerPull).toBeLessThan(0);
+
+    const idleFace = evaluateFacialExpression({
+      elapsed: 1.1,
+      seedOffset: 0.2,
+      isTalking: false,
+      attackPhase: 'idle',
+      attackHeavy: false,
+      castingSign: null,
+      activeAbility: null,
+      hurtFlash: false,
+      isDashing: false,
+      isGrounded: true,
+      waterDepth: 0,
+    });
+    expect(idleFace.jawOpen).toBe(0);
+    expect(idleFace.browFurrow).toBeLessThan(0.2);
+
+    expect(lungeMotion.wristTwistR).toBeGreaterThan(0.3);
+    expect(perunMotion.rangedTriggerCurl).toBeGreaterThan(0.5);
+    expect(Math.abs(swimMotion.swimKick)).toBeGreaterThan(0.1);
+  });
+
+  it('expands playable world to 68m with outer landmarks, herbs, and patrols while preserving inner clearing', async () => {
+    const { CLEARING_OBSTACLES, groundHeightAt } = await import('../src/world/terrain');
+    const { createInitialEnemies } = await import('../src/systems/enemies');
+    const { createSenseState } = await import('../src/systems/senseAndAlchemy');
+    const { createHeroLocomotionState, stepHeroLocomotion } = await import('../src/systems/movement');
+    const tuning = (await import('../src/data/helloTuning.json')).default;
+
+    expect(tuning.arenaRadius).toBe(220);
+    expect(CLEARING_OBSTACLES.length).toBeGreaterThanOrEqual(12);
+    expect(CLEARING_OBSTACLES[7]).toMatchObject({ x: 28.0, z: -6.0 });
+    expect(CLEARING_OBSTACLES[8]).toMatchObject({ x: -29.0, z: 8.0 });
+    expect(CLEARING_OBSTACLES[10]).toMatchObject({ x: -18.0, z: -36.0 });
+    expect(CLEARING_OBSTACLES[11]).toMatchObject({ x: 32.0, z: 22.0 });
+
+    const hero = createHeroLocomotionState(100, groundHeightAt, 56, 0);
+    const moveRes = stepHeroLocomotion(
+      hero,
+      { forward: 1, right: 0, cameraYaw: Math.PI / 2, dashPressed: false },
+      0.016,
+      tuning,
+      groundHeightAt,
+      CLEARING_OBSTACLES,
+    );
+    expect(moveRes.moved).toBeGreaterThan(0);
+    expect(Math.hypot(hero.x, hero.z)).toBeGreaterThan(55);
+
+    const enemies = createInitialEnemies('story', groundHeightAt);
+    expect(enemies.some((e) => e.id === 'drowner_outer_e')).toBe(true);
+    expect(enemies.some((e) => e.id === 'upyr_outer_w')).toBe(true);
+    expect(enemies.some((e) => e.id === 'bandit_outer_n')).toBe(true);
+    expect(enemies.some((e) => e.id === 'drowner_outer_se')).toBe(true);
+
+    const sense = createSenseState();
+    expect(sense.herbs.length).toBe(8);
+    expect(sense.loreNotes.length).toBe(5);
+  });
+
+  it('breaks bandit guard on 2nd consecutive blocked light hit and staggers foes via triggerParryShockwave', async () => {
+    const { createCombatState } = await import('../src/systems/combat');
+    const { createInitialEnemies, resolveHeroMeleeHits, triggerParryShockwave } = await import('../src/systems/enemies');
+    const { groundHeightAt } = await import('../src/world/terrain');
+
+    const enemies = createInitialEnemies('story', groundHeightAt);
+    const bandit = enemies.find((e) => e.id === 'bandit_1')!;
+    const combat = createCombatState();
+    combat.blade = 'steel';
+
+    // First frontal light hit is blocked and builds guardStrain
+    const hit1 = resolveHeroMeleeHits(enemies, bandit.x, bandit.z + 1.4, Math.PI, combat, 2.8, 22, false);
+    expect(hit1.hits[0].blocked).toBe(true);
+    expect(bandit.guardStrain).toBe(1);
+    expect(bandit.hasBlockedFront).toBe(true);
+
+    // Second frontal light hit shatters guard cleanly
+    combat.swingHitIds.clear();
+    const hit2 = resolveHeroMeleeHits(enemies, bandit.x, bandit.z + 1.4, Math.PI, combat, 2.8, 22, false);
+    expect(hit2.hits[0].blocked).toBe(false);
+    expect(hit2.hits[0].guardBroken).toBe(true);
+    expect(bandit.hasBlockedFront).toBe(false);
+    expect(bandit.phase).toBe('staggered');
+
+    // Parry shockwave breaks fresh bandit guard & staggers nearby monsters
+    const enemies2 = createInitialEnemies('story', groundHeightAt);
+    const bandit2 = enemies2.find((e) => e.id === 'bandit_1')!;
+    const sw = triggerParryShockwave(enemies2, bandit2.x, bandit2.z + 2.0, 4.6, 18);
+    expect(sw.hits.some((h) => h.id === 'bandit_1' && h.guardBroken)).toBe(true);
+    expect(bandit2.hasBlockedFront).toBe(false);
+    expect(bandit2.phase).toBe('staggered');
+  });
+
+  it('provides localized campfire chronicles, wisp whispers, and lazy InkJS dialogue initialization', async () => {
+    const { getLocalizedCampfireChronicle, getLocalizedWispWhisper } = await import('../src/core/narrativeI18n');
+    const { ContractNarrativeEngine } = await import('../src/systems/contracts');
+
+    const dawnRu = getLocalizedCampfireChronicle('dawn', 'ru');
+    const duskEn = getLocalizedCampfireChronicle('dusk', 'en');
+    expect(dawnRu.title).toContain('РАССВЕТ');
+    expect(duskEn.line.length).toBeGreaterThan(20);
+
+    const wispDam = getLocalizedWispWhisper('dam', 'ru');
+    const wispCircle = getLocalizedWispWhisper('perun_circle', 'en');
+    expect(wispDam.title).toContain('ЗАПРУДА');
+    expect(wispCircle.line).toContain('Perun');
+
+    const engine = new ContractNarrativeEngine('find_sister');
+    const dlg = engine.startNpcDialogue('zoryana', 'ru');
+    expect(dlg.speaker.length).toBeGreaterThan(0);
+    expect(dlg.choices.length).toBeGreaterThan(0);
+  });
+
+  it('simulates hero cloak with Verlet integration, pinned collar, run drag, and back collision clamp', async () => {
+    const { CloakVerletSim } = await import('../src/systems/clothVerlet');
+    const cols = 11;
+    const rows = 15;
+    const rest = new Float32Array(cols * rows * 3);
+    for (let r = 0; r < rows; r++) {
+      const u = r / (rows - 1);
+      const y = 0.61 - u * 1.22;
+      for (let c = 0; c < cols; c++) {
+        const i = (r * cols + c) * 3;
+        const x = ((c / (cols - 1)) - 0.5) * 0.74 * (0.6 + u * 0.58);
+        rest[i] = x;
+        rest[i + 1] = y;
+        rest[i + 2] = -0.04 - u * 0.22;
+      }
+    }
+
+    const sim = new CloakVerletSim(rest, { cols, rows });
+    const out = new Float32Array(rest);
+
+    for (let step = 0; step < 25; step++) {
+      sim.step(
+        {
+          dt: 0.016,
+          elapsed: step * 0.016,
+          moveSpeed: 9.5,
+          walkSpeed: 5.8,
+          runBlend: 1,
+          isDashing: false,
+          isGrounded: true,
+          vy: 0,
+          waterDepth: 0,
+          turnRate: 2.5,
+          leanAngle: 0.22,
+        },
+        out,
+      );
+    }
+
+    // Top shoulder collar (row 0) stays strictly pinned
+    for (let c = 0; c < cols; c++) {
+      expect(out[c * 3]).toBeCloseTo(rest[c * 3], 5);
+      expect(out[c * 3 + 1]).toBeCloseTo(rest[c * 3 + 1], 5);
+      expect(out[c * 3 + 2]).toBeCloseTo(rest[c * 3 + 2], 5);
+    }
+
+    // Bottom hem streams backward behind torso without clipping forward
+    const hemCenterIdx = ((rows - 1) * cols + 5) * 3;
+    expect(out[hemCenterIdx + 2]).toBeLessThan(rest[hemCenterIdx + 2] - 0.03);
+    expect(out[hemCenterIdx + 2]).toBeLessThanOrEqual(-0.02 - 0.09 + 1e-4);
+    expect(Number.isFinite(out[hemCenterIdx])).toBe(true);
+  });
+
+  it('clamps CameraController orbit, projects XZ forward, suspends controls on modal lock, and slerps yaw across PI', async () => {
+    const THREE = await import('three');
+    const { CameraController, slerpActorYaw } = await import('../src/view/cameraController');
+
+    const ctrl = new CameraController({ initialYaw: 0, initialPitch: 0.4, initialDistance: 6.4 });
+    const fwd = ctrl.getForwardXZ();
+    expect(fwd.y).toBe(0);
+    expect(Math.hypot(fwd.x, fwd.z)).toBeCloseTo(1, 4);
+
+    // Polar pitch and zoom distance clamp safely
+    ctrl.applyOrbitDelta(0, 9999);
+    expect(ctrl.orbitPitch).toBeCloseTo(1.06, 4);
+    ctrl.applyOrbitDelta(0, -9999);
+    expect(ctrl.orbitPitch).toBeCloseTo(0.14, 4);
+    ctrl.applyWheelDelta(99999);
+    expect(ctrl.orbitDistance).toBeCloseTo(12.5, 4);
+
+    // Modal lock blocks camera orbit/wheel deltas
+    const yawBeforeLock = ctrl.orbitYaw;
+    ctrl.setControlsActive(false);
+    ctrl.applyOrbitDelta(120, 40);
+    ctrl.applyWheelDelta(-500);
+    expect(ctrl.orbitYaw).toBe(yawBeforeLock);
+    expect(ctrl.orbitDistance).toBeCloseTo(12.5, 4);
+
+    // Target assignment preserves independent camera orbit
+    const dummyTarget = new THREE.Object3D();
+    dummyTarget.position.set(10, 0, -5);
+    ctrl.setTarget(dummyTarget, 'bandit_1');
+    expect(ctrl.getTargetObject()).toBe(dummyTarget);
+    expect(ctrl.getTargetId()).toBe('bandit_1');
+
+    // Quaternion.slerp interpolates cleanly across +/- PI seam
+    const q = new THREE.Quaternion();
+    slerpActorYaw(q, Math.PI - 0.1, 1);
+    slerpActorYaw(q, -Math.PI + 0.1, 0.5);
+    const forwardVec = new THREE.Vector3(0, 0, 1).applyQuaternion(q);
+    expect(forwardVec.z).toBeLessThan(-0.98);
+  });
+
+  it('generates deterministic multi-biome worldGen chunks, split seeds, and valid nest spacing', async () => {
+    const {
+      ChunkCellPersistence,
+      createSplitSeeds,
+      generateChunkFlora,
+      generateWorldNests,
+      getBiomeAt,
+      WORLD_ANCHORS,
+    } = await import('../src/world/worldGen');
+
+    const seedsA = createSplitSeeds(74129);
+    const seedsB = createSplitSeeds(74129);
+    expect(seedsA).toEqual(seedsB);
+    expect(new Set(Object.values(seedsA)).size).toBe(6);
+
+    expect(getBiomeAt(0, 0)).toBe('okolitsa');
+    expect(getBiomeAt(-95, -80)).toBe('barrow_mire');
+    expect(getBiomeAt(95, -45)).toBe('dense_forest');
+    expect(getBiomeAt(74, -84)).toBe('field_road');
+
+    const flora1 = generateChunkFlora(1, -1, seedsA.floraSeed);
+    const flora2 = generateChunkFlora(1, -1, seedsB.floraSeed);
+    expect(flora1.length).toBeGreaterThanOrEqual(5);
+    expect(flora1.length).toBe(flora2.length);
+    expect(flora1[0]).toEqual(flora2[0]);
+
+    const cache = new ChunkCellPersistence();
+    cache.markFelled('0,0', 3);
+    expect(cache.get('0,0')?.felledIndices).toEqual([3]);
+
+    const nests = generateWorldNests(seedsA.nestSeed);
+    expect(nests.length).toBeGreaterThanOrEqual(7);
+    const occupiedCount = nests.filter((n) => n.hostType !== 'none').length;
+    expect(occupiedCount / nests.length).toBeGreaterThanOrEqual(1 / 6);
+
+    for (const nest of nests) {
+      for (const anchor of WORLD_ANCHORS) {
+        expect(Math.hypot(nest.x - anchor.x, nest.z - anchor.z)).toBeGreaterThanOrEqual(49.5);
+      }
+    }
+    for (let i = 0; i < nests.length; i++) {
+      for (let j = i + 1; j < nests.length; j++) {
+        expect(Math.hypot(nests[i].x - nests[j].x, nests[i].z - nests[j].z)).toBeGreaterThanOrEqual(79.5);
+      }
+    }
+  });
+
+  it('tracks Tale Notebook truth, auto-verified clues, hidden Rightness tiers, trade pricing, and rumors', async () => {
+    const {
+      applyRightness,
+      arcSet,
+      createInitialNotebook,
+      getRightnessTier,
+      getRightnessTitle,
+      getTradePriceMultiplier,
+      hydrateNotebook,
+      markTruthChecked,
+      notebookAdd,
+      notebookAddClue,
+      pickRumor,
+    } = await import('../src/systems/notebook');
+
+    const nb = createInitialNotebook();
+    expect(nb.rightness).toBe(20);
+    expect(getRightnessTier(nb)).toBe('stranger');
+    expect(getTradePriceMultiplier(nb)).toBe(1.0);
+
+    // Clue auto-verifies once clueCount reaches clueMax
+    const c1 = notebookAddClue(nb, 'clue_dough', 'След теста', 'Крошка у межи', 2, 'kolobok');
+    expect(c1.verifiedNow).toBe(false);
+    expect(c1.entry.truth).toBe('halftruth');
+    const c2 = notebookAddClue(nb, 'clue_dough', 'След теста', 'Зола у печи', 2, 'kolobok');
+    expect(c2.verifiedNow).toBe(true);
+    expect(c2.entry.truth).toBe('verified');
+
+    // False entry starts unchecked until lived/checked
+    notebookAdd(nb, {
+      id: 'lie_1',
+      title: 'Ложный слух',
+      kind: 'rumor',
+      body: 'Лиса берёт только медь.',
+      truth: 'false',
+      truthChecked: false,
+      rightnessDelta: 0,
+    });
+    expect(markTruthChecked(nb, 'lie_1')).toBe(true);
+    expect(nb.entries.find((e) => e.id === 'lie_1')?.truthChecked).toBe(true);
+
+    // Deterministic rumor selection
+    const r1 = pickRumor(nb, 74129, 2);
+    expect(r1).not.toBeNull();
+    expect(nb.rumorsSeen.includes(r1!.id)).toBe(true);
+
+    // Rightness bounds & world tiers (meat / stranger / known / legend)
+    applyRightness(nb, -100);
+    expect(nb.rightness).toBe(0);
+    expect(getRightnessTier(nb)).toBe('meat');
+    expect(getTradePriceMultiplier(nb)).toBe(1.2);
+
+    applyRightness(nb, 70);
+    expect(getRightnessTier(nb)).toBe('known');
+    expect(getTradePriceMultiplier(nb)).toBe(0.9);
+    expect(getRightnessTitle(nb, 'ru')).toBe('Свой по приметам');
+
+    applyRightness(nb, 50);
+    expect(nb.rightness).toBe(100);
+    expect(getRightnessTier(nb)).toBe('legend');
+    expect(getTradePriceMultiplier(nb)).toBe(0.85);
+
+    arcSet(nb, 'kolobok', 'resolved', 'Колобок остался сторожем.');
+    const roundTrip = hydrateNotebook(JSON.parse(JSON.stringify(nb)));
+    expect(roundTrip.arcs.kolobok.status).toBe('resolved');
+    expect(roundTrip.rightness).toBe(100);
+  });
+
+  it('manages procedural contracts (max 2 active, failure mutation), 2x night echoes, and density alerts', async () => {
+    const {
+      acceptContract,
+      completeContract,
+      failAndMutateContract,
+      generateContractsBoard,
+    } = await import('../src/systems/contractGen');
+    const { createEchoEvent, RuntimeDensityValidator, tickEchoEvents } = await import('../src/systems/echoAndDensity');
+    const { generateWorldNests } = await import('../src/world/worldGen');
+
+    const nests = generateWorldNests(74129);
+    const board = generateContractsBoard(9988, nests, 1, 4);
+    expect(board.length).toBe(4);
+    expect(acceptContract(board, board[0].id)).toBe(true);
+    expect(acceptContract(board, board[1].id)).toBe(true);
+    // Max 2 active enforced
+    expect(acceptContract(board, board[2].id)).toBe(false);
+
+    const prevTier = board[0].tier;
+    const prevReward = board[0].silverReward;
+    const prevPts = board[0].routePoints.length;
+    failAndMutateContract(board[0]);
+    expect(board[0].tier).toBe(prevTier + 1);
+    expect(board[0].silverReward).toBeGreaterThan(prevReward);
+    expect(board[0].routePoints.length).toBe(prevPts - 1);
+    expect(board[0].status).toBe('mutated');
+
+    const done = completeContract(board[0]);
+    expect(done.silver).toBe(board[0].silverReward);
+
+    // Night accelerates echo maturation 2x faster than dawn
+    const dayEcho = [createEchoEvent('day_k', 'kolobok_ded', 1.2)];
+    const nightEcho = [createEchoEvent('night_k', 'kolobok_ded', 1.2)];
+    const maturedDay = tickEchoEvents(dayEcho, 0.7, 'dawn');
+    const maturedNight = tickEchoEvents(nightEcho, 0.7, 'night');
+    expect(maturedDay.length).toBe(0);
+    expect(maturedNight.length).toBe(1);
+    expect(nightEcho[0].progressDays).toBeCloseTo(1.4, 4);
+    expect(dayEcho[0].progressDays).toBeCloseTo(0.7, 4);
+
+    // Runtime density validator fires [density] warnings after >30s walk without sightings, >200m POI, >70% uniformity
+    const validator = new RuntimeDensityValidator();
+    const res = validator.evaluate({
+      walkSeconds: 32,
+      heroX: 0,
+      heroZ: 0,
+      lastLivingSightingWalkSec: 0,
+      nests: [],
+      nearbyAnchorDistances: [220],
+      dominantFloraRatio: 0.85,
+    });
+    expect(res.checked).toBe(true);
+    expect(res.needLivingSpawn).toBe(true);
+    expect(res.needPoiSpawn).toBe(true);
+    expect(res.needFloraDiversity).toBe(true);
+    expect(res.warnings.some((w) => w.includes('[density]'))).toBe(true);
+  });
+
+  it('executes full Skazka InkJS narrative arcs, Rightness gating, Echo queue, and conditional Rewrite ending', async () => {
+    const { createInitialNotebook } = await import('../src/systems/notebook');
+    const nb = createInitialNotebook();
+    const engine = new ContractNarrativeEngine('break_curse');
+    engine.attachNotebook(nb, 74129, 2);
+
+    // 1. Wanderer shares rumor & increments Notebook via InkJS external function
+    const wandDlg = engine.startNpcDialogue('wanderer', 'ru');
+    expect(wandDlg.choices.length).toBeGreaterThanOrEqual(2);
+    const wandOut = engine.chooseOption('wanderer', 0, 'ru');
+    expect(wandOut.notebookChanged).toBe(true);
+    expect(nb.rumorsSeen.length).toBe(1);
+
+    // Low Rightness (<20) triggers meat-tier refusal from Wanderer
+    nb.rightness = 12;
+    const wandRefusal = engine.startNpcDialogue('wanderer', 'ru');
+    expect(wandRefusal.line).toContain('бродяга');
+    nb.rightness = 35;
+
+    // 2. Act I Kolobok guardian ending unlocks Kolobok-Ded flag + adds Echo event + resolves arc
+    engine.startNpcDialogue('kolobok', 'ru');
+    const kOut = engine.chooseOption('kolobok', 0, 'ru');
+    expect(kOut.emittedEchoes.length).toBeGreaterThanOrEqual(1);
+    expect(nb.arcs.kolobok.status).toBe('resolved');
+    expect(engine.progress.act1KolobokOutcome).toBe('ded');
+
+    // 3. Act II Baba Yaga return child vs Malaja Yaga (once shrine_examined is true)
+    engine.progress.shrineExamined = true;
+    const yagaStart = engine.startNpcDialogue('yaga', 'ru');
+    expect(yagaStart.choices.length).toBe(3);
+    engine.chooseOption('yaga', 1, 'ru');
+    expect(engine.progress.act2BrotherOutcome).toBe('malaja_yaga');
+
+    // 4. Act III Flooded Barrow Inverted Stove has 3 endings + Leave when Kolobok-Ded survived
+    const bottomDlg = engine.startNpcDialogue('barrow_bottom', 'ru');
+    expect(bottomDlg.choices.length).toBe(4);
+    const rewriteOut = engine.chooseOption('barrow_bottom', 2, 'ru');
+    expect(rewriteOut.chosenOutcome).toBe('rewrite');
+    expect(engine.progress.act3Ending).toBe('rewrite');
+    expect(nb.arcs.own_story.status).toBe('resolved');
+  });
+
+  it('supports WoW A/D Y-turn without RMB vs target-lock slerp facing while strafing', async () => {
+    const { createHeroLocomotionState, stepHeroLocomotion } = await import('../src/systems/movement');
+    const { groundHeightAt } = await import('../src/world/terrain');
+    const tuning = (await import('../src/data/helloTuning.json')).default;
+
+    // A/D without RMB turns hero yaw smoothly
+    const hero = createHeroLocomotionState(100, groundHeightAt, 0, 4.5);
+    const initialYaw = hero.yaw;
+    stepHeroLocomotion(
+      hero,
+      { forward: 0, right: 0, turnInput: 1, cameraYaw: Math.PI, steerWithCamera: false, dashPressed: false },
+      0.2,
+      tuning,
+      groundHeightAt,
+      [],
+    );
+    expect(hero.yaw).toBeGreaterThan(initialYaw + 0.3);
+
+    // Locked target forces hero to face target while orbiting/strafing on A/D
+    const heroLocked = createHeroLocomotionState(100, groundHeightAt, 0, 10);
+    heroLocked.yaw = 0; // initially facing away (+Z)
+    for (let i = 0; i < 20; i++) {
+      stepHeroLocomotion(
+        heroLocked,
+        {
+          forward: 0,
+          right: 1,
+          turnInput: 0,
+          lockedTargetPos: { x: 0, z: 0 },
+          cameraYaw: Math.PI,
+          steerWithCamera: false,
+          dashPressed: false,
+        },
+        0.05,
+        tuning,
+        groundHeightAt,
+        [],
+      );
+    }
+    const facingZ = Math.cos(heroLocked.yaw);
+    expect(facingZ).toBeLessThan(-0.7);
+
+    // Target-lock A/D strafe vector MUST stay perpendicular to target regardless of LMB free-look cameraYaw
+    const heroOrb1 = createHeroLocomotionState(100, groundHeightAt, 0, 10);
+    const heroOrb2 = createHeroLocomotionState(100, groundHeightAt, 0, 10);
+    stepHeroLocomotion(
+      heroOrb1,
+      { forward: 0, right: 1, turnInput: 0, lockedTargetPos: { x: 0, z: 0 }, cameraYaw: 0, dashPressed: false },
+      0.05,
+      tuning,
+      groundHeightAt,
+      [],
+    );
+    stepHeroLocomotion(
+      heroOrb2,
+      { forward: 0, right: 1, turnInput: 0, lockedTargetPos: { x: 0, z: 0 }, cameraYaw: Math.PI, dashPressed: false },
+      0.05,
+      tuning,
+      groundHeightAt,
+      [],
+    );
+    expect(heroOrb1.x).toBeCloseTo(heroOrb2.x, 4);
+    expect(heroOrb1.z).toBeCloseTo(heroOrb2.z, 4);
+
+    // LMB+RMB cursor-directed run moves directly toward moveTowardDir vector
+    const heroCursor = createHeroLocomotionState(100, groundHeightAt, 0, 4.5);
+    for (let i = 0; i < 12; i++) {
+      stepHeroLocomotion(
+        heroCursor,
+        {
+          forward: 1,
+          right: 0,
+          moveTowardDir: { x: Math.SQRT1_2, z: -Math.SQRT1_2 },
+          cameraYaw: Math.PI,
+          steerWithCamera: false,
+          dashPressed: false,
+        },
+        0.05,
+        tuning,
+        groundHeightAt,
+        [],
+      );
+    }
+    expect(heroCursor.x).toBeGreaterThan(0.8);
+    expect(heroCursor.z).toBeLessThan(3.7);
+  });
+
+  it('enforces pointer-event WoW mouse contract (no RMB jump, LMB+RMB dual forward, afterDraw cancel)', async () => {
+    const { InputHub } = await import('../src/core/input');
+    const { migrateSettings } = await import('../src/core/settings');
+    const { afterDraw } = await import('../src/view/softwareGl');
+
+    // Legacy Mouse2 jump binding migrates cleanly to Space
+    const migrated = migrateSettings({
+      keybinds: { jump: { primary: 'Mouse2', secondary: 'Space' } },
+    });
+    expect(migrated.keybinds.jump.primary).toBe('Space');
+
+    // PointerEvent simulation on canvas stub
+    const listeners = new Map<string, ((ev: any) => void)[]>();
+    const fakeTarget = {
+      addEventListener: (type: string, fn: (ev: any) => void) => {
+        const list = listeners.get(type) ?? [];
+        list.push(fn);
+        listeners.set(type, list);
+      },
+      removeEventListener: (type: string, fn: (ev: any) => void) => {
+        const list = listeners.get(type) ?? [];
+        listeners.set(
+          type,
+          list.filter((f) => f !== fn),
+        );
+      },
+    } as unknown as Window;
+
+    const fakeCanvas = {
+      contains: () => false,
+      getBoundingClientRect: () => ({ left: 0, top: 0, width: 800, height: 600 }),
+    } as unknown as HTMLElement;
+
+    const emit = (type: string, ev: any) => {
+      for (const fn of listeners.get(type) ?? []) fn(ev);
+    };
+
+    const hub = new InputHub();
+    hub.setCanvasTarget(fakeCanvas);
+    hub.attach(fakeTarget);
+
+    // RMB tap & release NEVER fires jump
+    emit('pointerdown', { button: 2, pointerType: 'mouse', target: fakeCanvas, clientX: 400, clientY: 300, preventDefault: () => {} });
+    expect(hub.isRightMouseDown()).toBe(true);
+    expect(hub.isDualMouseForward()).toBe(false);
+    emit('pointerup', { button: 2, pointerType: 'mouse', target: fakeCanvas, clientX: 400, clientY: 300 });
+    expect(hub.consume('jump')).toBe(false);
+
+    // LMB + RMB held together activates dual forward + tracks cursor NDC (including mousedown chord path in Chromium)
+    emit('pointerdown', { button: 0, pointerType: 'mouse', target: fakeCanvas, clientX: 600, clientY: 150, preventDefault: () => {} });
+    emit('mousedown', { button: 2, buttons: 3, target: fakeCanvas, clientX: 600, clientY: 150, preventDefault: () => {} });
+    expect(hub.isDualMouseForward()).toBe(true);
+    const ndc = { x: 0, y: 0 };
+    expect(hub.getPointerNdc(ndc)).toBe(true);
+    expect(ndc.x).toBeCloseTo(0.5, 4);
+    expect(ndc.y).toBeCloseTo(0.5, 4);
+
+    // Releasing RMB then LMB after dual-chord must not trigger accidental attack_light tap
+    emit('mouseup', { button: 2, buttons: 1, target: fakeCanvas, clientX: 600, clientY: 150 });
+    expect(hub.isDualMouseForward()).toBe(false);
+    expect(hub.isLeftMouseDown()).toBe(true);
+    emit('pointerup', { button: 0, pointerType: 'mouse', target: fakeCanvas, clientX: 600, clientY: 150 });
+    expect(hub.consume('attack_light')).toBe(false);
+
+    // Clear resets held mouse flags cleanly
+    hub.clear();
+    expect(hub.isLeftMouseDown()).toBe(false);
+    expect(hub.isRightMouseDown()).toBe(false);
+    expect(hub.isDualMouseForward()).toBe(false);
+    hub.detach(fakeTarget);
+
+    // afterDraw returns cancel handle that cleans up pending timers
+    let fired = false;
+    const prevWin = (globalThis as any).window;
+    (globalThis as any).window = globalThis;
+    try {
+      const fakeRenderer = {
+        getContext: () => ({}),
+      } as any;
+      const cancel = afterDraw(fakeRenderer, () => {
+        fired = true;
+      });
+      cancel();
+      await new Promise((r) => setTimeout(r, 28));
+      expect(fired).toBe(false);
+    } finally {
+      (globalThis as any).window = prevWin;
+    }
+  });
+
+  it('keeps hero stationary and unrotated during idle RMB camera orbit, while steering toward camera when moving', () => {
+    const hero = createHeroLocomotionState(100, groundHeightAt, 0, 4.5);
+    const startYaw = hero.yaw;
+    for (let i = 0; i < 20; i++) {
+      stepHeroLocomotion(
+        hero,
+        {
+          forward: 0,
+          right: 0,
+          turnInput: 0,
+          cameraYaw: startYaw + 1.4,
+          steerWithCamera: true,
+          dashPressed: false,
+        },
+        0.05,
+        helloTuning,
+        groundHeightAt,
+        [],
+      );
+    }
+    expect(hero.yaw).toBeCloseTo(startYaw, 5);
+    expect(hero.totalDistance).toBe(0);
+
+    stepHeroLocomotion(
+      hero,
+      {
+        forward: 1,
+        right: 0,
+        turnInput: 0,
+        cameraYaw: startYaw + 1.4,
+        steerWithCamera: true,
+        dashPressed: false,
+      },
+      0.2,
+      helloTuning,
+      groundHeightAt,
+      [],
+    );
+    expect(hero.totalDistance).toBeGreaterThan(0);
+    expect(Math.abs(hero.yaw - startYaw)).toBeGreaterThan(0.2);
+  });
+
+  it('supports deterministic M5 folklore decks across flora generation, terrain tints, and contract boards', async () => {
+    const { generateChunkFlora, generateWorldNests, getDeckTerrainTint } = await import('../src/world/worldGen');
+    const { generateContractsBoard } = await import('../src/systems/contractGen');
+
+    const slavicA = generateChunkFlora(1, 0, 12345, 'slavic');
+    const slavicB = generateChunkFlora(1, 0, 12345, 'slavic');
+    const norse = generateChunkFlora(1, 0, 12345, 'norse');
+    expect(slavicA.length).toBe(slavicB.length);
+    expect(slavicA[0]?.species).toBe(slavicB[0]?.species);
+    expect(getDeckTerrainTint('okolitsa', 'slavic')).not.toBe(getDeckTerrainTint('okolitsa', 'norse'));
+    expect(norse.length).toBeGreaterThan(0);
+
+    const nests = generateWorldNests(777);
+    const cSlavic = generateContractsBoard(999, nests, 1, 4, 'slavic');
+    const cFinnish = generateContractsBoard(999, nests, 1, 4, 'finnish');
+    const cTurkic = generateContractsBoard(999, nests, 1, 4, 'turkic');
+    expect(cSlavic[0]?.deck).toBe('slavic');
+    expect(cFinnish[0]?.deck).toBe('finnish');
+    expect(cTurkic[0]?.deck).toBe('turkic');
+    expect(cSlavic[0]?.titleEn).not.toBe(cFinnish[0]?.titleEn);
+    expect(cTurkic[0]?.titleRu).not.toBe(cSlavic[0]?.titleRu);
+  });
+
+  it('spawns all 6 contract archetype squads and enforces Barrow Bottom Sign-duel melee immunity', async () => {
+    const { spawnBarrowEchoGuardian, spawnContractLairBeasts } = await import('../src/systems/enemies');
+    const { advanceBarrowSignDuel, tryInspectDobrynyaMarker, tryInspectDoughClue, tryInspectVasilisaDoll } = await import(
+      '../src/systems/senseAndAlchemy'
+    );
+    const { migrateSave } = await import('../src/core/save');
+    const { generateWorldNests } = await import('../src/world/worldGen');
+    const { generateContractsBoard } = await import('../src/systems/contractGen');
+
+    const nests = generateWorldNests(1234);
+    const baseBoard = generateContractsBoard(5678, nests, 1, 4, 'slavic');
+    const archetypes = ['upyr', 'forest_wolf', 'vodyanoy', 'mavka', 'feather_flock', 'fox_law'] as const;
+    for (const arch of archetypes) {
+      const sample = { ...baseBoard[0], id: `test_${arch}`, beastKind: arch, lairX: 12, lairZ: -12, tier: 1 };
+      const squad = spawnContractLairBeasts(sample, 'normal', groundHeightAt);
+      expect(squad.length).toBeGreaterThanOrEqual(1);
+      expect(squad.every((e) => e.contractId === sample.id && e.contractBeastKind === arch)).toBe(true);
+    }
+
+    // Barrow Echo Guardian is immune to melee until 3 Signs are cast near (-85.5, -108.8)
+    const guardian = spawnBarrowEchoGuardian('normal', groundHeightAt);
+    expect(guardian.immuneToMelee).toBe(true);
+    const combat = createCombatState();
+    const meleeHit = resolveHeroMeleeHits(
+      [guardian],
+      guardian.x - 1.2,
+      guardian.z,
+      Math.PI / 2,
+      combat,
+      2.8,
+      28,
+      false,
+      false,
+    );
+    expect(meleeHit.hits[0]?.blocked).toBe(true);
+    expect(meleeHit.hits[0]?.immuneMelee).toBe(true);
+    expect(meleeHit.hits[0]?.damage).toBe(0);
+
+    const signHit = resolveSignImpactOnEnemies([guardian], 'svarog', guardian.x, guardian.z, 0, 1.0);
+    expect(signHit.hits.length).toBe(1);
+    expect(signHit.hits[0]!.damage).toBeGreaterThan(0);
+
+    // Sense progression: 3 dough clues, Vasilisa doll, Dobrynya cairn, Barrow Sign duel 0->3
+    const sense = createSenseState();
+    expect(sense.doughClues.length).toBe(3);
+    for (const d of sense.doughClues) {
+      const res = tryInspectDoughClue(sense, d.id);
+      expect(res.count).toBeGreaterThan(0);
+      expect(res.newlyFound).toBe(true);
+    }
+    expect(sense.doughClues.every((d) => d.found)).toBe(true);
+    expect(tryInspectVasilisaDoll(sense)).toBe(true);
+    expect(tryInspectVasilisaDoll(sense)).toBe(false);
+    expect(tryInspectDobrynyaMarker(sense)).toBe(true);
+    expect(advanceBarrowSignDuel(sense).stage).toBe(1);
+    expect(advanceBarrowSignDuel(sense).stage).toBe(2);
+    expect(advanceBarrowSignDuel(sense).completedNow).toBe(true);
+
+    const migrated = migrateSave({
+      folkloreDeck: 'norse',
+      barrowDuelStage: 2,
+      doughCluesFound: ['dough_barn', 'dough_well'],
+      dollInspected: true,
+      dobrynyaWarned: true,
+    });
+    expect(migrated.folkloreDeck).toBe('norse');
+    expect(migrated.barrowDuelStage).toBe(2);
+    expect(migrated.doughCluesFound).toEqual(['dough_barn', 'dough_well']);
+    expect(migrated.dollInspected).toBe(true);
+    expect(migrated.dobrynyaWarned).toBe(true);
+  });
+
+  it('executes extended Skazka Ink branches (WAN_NO_MORE, Miroslav Dusk/Night & hush-money, Fox-Law Kolobok toll, Zoryana night vigil, Yaga Zbruch lore)', async () => {
+    const { createInitialNotebook } = await import('../src/systems/notebook');
+    const {
+      clearTextureCacheForTests,
+      getTextureCacheSize,
+      supportsOffscreenTextureCache,
+    } = await import('../src/view/textureCache');
+
+    const nb = createInitialNotebook();
+    nb.rightness = 45;
+    nb.rumorsSeen = ['r1', 'r2', 'r3', 'r4', 'r5', 'r6'];
+    const engine = new ContractNarrativeEngine('break_curse');
+    engine.attachNotebook(nb, 74129, 2);
+
+    // 1. Wanderer emits WAN_NO_MORE when all 6 rumors are already recorded
+    const wanExhausted = engine.startNpcDialogue('wanderer', 'ru');
+    expect(wanExhausted.line).toContain('Все слухи этой округи');
+    expect(wanExhausted.choices.length).toBe(2);
+
+    // 2. Miroslav Dusk & Night rule greetings
+    const mirDusk = engine.startNpcDialogue('miroslav', 'ru', 0, { tod: 'dusk' });
+    expect(mirDusk.line).toContain('запирай ставни');
+    const mirNight = engine.startNpcDialogue('miroslav', 'ru', 0, { tod: 'night' });
+    expect(mirNight.line).toContain('мёртвый час');
+
+    // 3. Miroslav blood-dough extortion works both before & after shrine_examined, gives +35 silver, -8 rightness, and does not repeat
+    engine.progress.doughVatFound = true;
+    engine.progress.shrineExamined = true;
+    const mirConfront = engine.startNpcDialogue('miroslav', 'ru', 0, { tod: 'dawn' });
+    const silenceIdx = mirConfront.choices.findIndex((c) => c.text.includes('серебро за молчание'));
+    expect(silenceIdx).toBeGreaterThanOrEqual(2);
+    const prevRight = nb.rightness;
+    const hushRes = engine.chooseOption('miroslav', silenceIdx, 'ru');
+    expect(hushRes.rewardSilver).toBe(35);
+    expect(nb.rightness).toBe(prevRight - 8);
+    expect(engine.progress.doughExtorted).toBe(true);
+
+    const mirSecond = engine.startNpcDialogue('miroslav', 'ru', 0, { tod: 'dawn' });
+    expect(mirSecond.choices.some((c) => c.text.includes('серебро за молчание'))).toBe(false);
+
+    // 4. Fox-Law enforces crossroads toll when Kolobok stayed as Ded or was slain
+    engine.progress.act1KolobokOutcome = 'ded';
+    const foxDebt = engine.startNpcDialogue('fox_law', 'ru', 0, { silver: 60 });
+    expect(foxDebt.line).toContain('дорожного залога');
+    const tollIdx = foxDebt.choices.findIndex((c) => c.text.includes('-25 серебра'));
+    expect(tollIdx).toBe(0);
+    const tollRes = engine.chooseOption('fox_law', tollIdx, 'ru');
+    expect(tollRes.costSilver).toBe(25);
+
+    // 5. Zoryana night vigil in post-leshy dialogue + Yaga Zbruch hint keeps 3 choices
+    engine.progress.leshySlain = true;
+    const zorNight = engine.startNpcDialogue('zoryana', 'ru', 0, { tod: 'night' });
+    expect(zorNight.line).toContain('деревянная кукла');
+    const yagaWorthy = engine.startNpcDialogue('yaga', 'ru');
+    expect(yagaWorthy.line).toContain('Збруч когда-то надколола твоя же рука');
+    expect(yagaWorthy.choices.length).toBe(3);
+
+    // 6. Texture cache sanity check (no stale entries)
+    expect(typeof supportsOffscreenTextureCache()).toBe('boolean');
+    clearTextureCacheForTests();
+    expect(getTextureCacheSize()).toBe(0);
+  });
 });
+
+
+

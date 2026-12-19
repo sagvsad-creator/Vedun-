@@ -2,12 +2,20 @@ import * as THREE from 'three';
 import type { AbilityId, BladeKind } from '../core/events';
 import type { OilKind } from '../systems/combat';
 import {
+  computeFullBodyMotion,
   computeGaitBiomechanics,
-  evaluateEyelidBlink,
-  evaluateLipSpeech,
+  evaluateFacialExpression,
   expDamp,
+  type FacialExpressionInput,
+  type FacialExpressionOutput,
+  type FullBodyMotionInput,
+  type FullBodyMotionOutput,
+  type GaitBiomechanics,
   wrapAngleRad,
 } from '../systems/kinematics';
+import { CloakVerletSim, type CloakStepInput } from '../systems/clothVerlet';
+import { slerpActorYaw } from './cameraController';
+import { applyPbrRimSheen } from './rimShader';
 import type { AAATextureSuite } from './textures';
 
 export type HeroStance = 'idle' | 'svarog' | 'silver_ready' | 'steel_ready';
@@ -34,6 +42,9 @@ export interface HeroVisualRig {
     moveSpeed?: number;
     walkSpeed?: number;
     isGrounded?: boolean;
+    vy?: number;
+    waterDepth?: number;
+    slopeDip?: number;
     squashY?: number;
     attackPhase?: 'idle' | 'startup' | 'active' | 'recovery';
     attackProgress?: number;
@@ -43,6 +54,7 @@ export interface HeroVisualRig {
     activeAbility?: AbilityId | null;
     abilityProgress?: number;
     hurtFlash?: boolean;
+    senseActive?: boolean;
     lookYaw?: number;
     nearCampfire?: boolean;
     isTalking?: boolean;
@@ -67,8 +79,8 @@ export function createHeroVisual(
   const geometries: THREE.BufferGeometry[] = [];
   const materials: THREE.Material[] = [];
 
-  const trackGeo = <T extends THREE.BufferGeometry>(g: T): T => {
-    if (g.index && g.attributes.normal && g.attributes.uv) {
+  const trackGeo = <T extends THREE.BufferGeometry>(g: T, needsTangents = true): T => {
+    if (needsTangents && g.index && g.attributes.normal && g.attributes.uv) {
       g.computeTangents();
     }
     geometries.push(g);
@@ -92,7 +104,7 @@ export function createHeroVisual(
   // 1. Cinematic Multi-Layered PBR Materials
   // =========================================================================
   const leatherMat = trackMat(
-    new THREE.MeshPhysicalMaterial({
+    new THREE.MeshStandardMaterial({
       color: 0x3f2e23,
       map: textures?.leatherAlbedo ?? null,
       roughnessMap: textures?.leatherRoughness ?? null,
@@ -100,14 +112,10 @@ export function createHeroVisual(
       normalScale: new THREE.Vector2(1.28, 1.28),
       roughness: textures ? 0.88 : 0.64,
       metalness: 0.08,
-      clearcoat: 0.24,
-      clearcoatRoughness: 0.54,
-      sheen: 0.2,
-      sheenColor: new THREE.Color(0x634a36),
     }),
   );
   const darkStrapMat = trackMat(
-    new THREE.MeshPhysicalMaterial({
+    new THREE.MeshStandardMaterial({
       color: 0x1a1410,
       map: textures?.leatherAlbedo ?? null,
       roughnessMap: textures?.leatherRoughness ?? null,
@@ -115,75 +123,62 @@ export function createHeroVisual(
       normalScale: new THREE.Vector2(1.12, 1.12),
       roughness: 0.7,
       metalness: 0.14,
-      clearcoat: 0.2,
-      clearcoatRoughness: 0.5,
     }),
   );
   const trousersMat = trackMat(
-    new THREE.MeshPhysicalMaterial({
+    new THREE.MeshStandardMaterial({
       color: 0x1b2125,
       map: textures?.fabricAlbedo ?? null,
       normalMap: textures?.fabricNormal ?? null,
       roughness: 0.88,
       metalness: 0.02,
-      sheen: 0.44,
-      sheenRoughness: 0.82,
-      sheenColor: new THREE.Color(0x3a464b),
     }),
   );
   const gambesonMat = trackMat(
-    new THREE.MeshPhysicalMaterial({
+    new THREE.MeshStandardMaterial({
       color: 0x262a28,
       map: textures?.fabricAlbedo ?? null,
       normalMap: textures?.fabricNormal ?? null,
       roughness: 0.86,
       metalness: 0.04,
-      sheen: 0.48,
-      sheenRoughness: 0.78,
-      sheenColor: new THREE.Color(0x454d4a),
     }),
   );
   const embroideryTrimMat = trackMat(
-    new THREE.MeshPhysicalMaterial({
+    new THREE.MeshStandardMaterial({
       color: 0xd4c8b0,
       map: textures?.embroideryAlbedo ?? textures?.fabricAlbedo ?? null,
       normalMap: textures?.embroideryNormal ?? textures?.fabricNormal ?? null,
       normalScale: new THREE.Vector2(1.1, 1.1),
       roughness: 0.82,
       metalness: 0.04,
-      sheen: 0.5,
-      sheenColor: new THREE.Color(0xa63a2e),
     }),
   );
   const cloakMat = trackMat(
-    new THREE.MeshPhysicalMaterial({
-      color: 0x222b28,
-      map: textures?.fabricAlbedo ?? null,
-      normalMap: textures?.fabricNormal ?? null,
-      normalScale: new THREE.Vector2(1.35, 1.35),
-      roughness: 0.92,
-      metalness: 0.02,
-      sheen: 0.82,
-      sheenRoughness: 0.74,
-      sheenColor: new THREE.Color(0x52685d),
-      side: THREE.DoubleSide,
-    }),
+    applyPbrRimSheen(
+      new THREE.MeshStandardMaterial({
+        color: 0x222b28,
+        map: textures?.fabricAlbedo ?? null,
+        normalMap: textures?.fabricNormal ?? null,
+        normalScale: new THREE.Vector2(1.35, 1.35),
+        roughness: 0.92,
+        metalness: 0.02,
+        side: THREE.DoubleSide,
+      }),
+      { colorHex: 0x6f8b7d, strength: 0.28, power: 2.8 },
+    ),
   );
   const furMat = trackMat(
-    new THREE.MeshPhysicalMaterial({
+    new THREE.MeshStandardMaterial({
       color: 0x45423c,
       map: textures?.furAlbedo ?? textures?.hairAlbedo ?? null,
       normalMap: textures?.furNormal ?? null,
       normalScale: new THREE.Vector2(1.35, 1.35),
       roughness: 0.94,
       metalness: 0.02,
-      sheen: 0.92,
-      sheenRoughness: 0.86,
-      sheenColor: new THREE.Color(0x827c70),
     }),
   );
   const chainmailMat = trackMat(
-    new THREE.MeshPhysicalMaterial({
+    new THREE.MeshStandardMaterial({
       color: 0xc2cdd4,
       map: textures?.chainmailAlbedo ?? null,
       roughnessMap: textures?.chainmailRoughness ?? null,
@@ -191,43 +186,36 @@ export function createHeroVisual(
       normalScale: new THREE.Vector2(1.5, 1.5),
       roughness: textures ? 0.9 : 0.3,
       metalness: 0.93,
-      anisotropy: 0.58,
-      clearcoat: 0.18,
-      clearcoatRoughness: 0.44,
       envMapIntensity: 1.4,
     }),
   );
   const darkPlateMat = trackMat(
-    new THREE.MeshPhysicalMaterial({
-      color: 0x4b555c,
-      roughnessMap: textures?.metalScratchRoughness ?? null,
-      normalMap: textures?.metalScratchNormal ?? null,
-      normalScale: new THREE.Vector2(0.88, 0.88),
-      roughness: textures ? 0.84 : 0.3,
-      metalness: 0.94,
-      anisotropy: 0.8,
-      anisotropyRotation: 0.35,
-      clearcoat: 0.36,
-      clearcoatRoughness: 0.32,
-      envMapIntensity: 1.5,
-    }),
+    applyPbrRimSheen(
+      new THREE.MeshStandardMaterial({
+        color: 0x4b555c,
+        roughnessMap: textures?.metalScratchRoughness ?? null,
+        normalMap: textures?.metalScratchNormal ?? null,
+        normalScale: new THREE.Vector2(0.88, 0.88),
+        roughness: textures ? 0.84 : 0.3,
+        metalness: 0.94,
+        envMapIntensity: 1.5,
+      }),
+      { colorHex: 0x9db4c4, strength: 0.34, power: 2.6 },
+    ),
   );
   const brassMat = trackMat(
-    new THREE.MeshPhysicalMaterial({
+    new THREE.MeshStandardMaterial({
       color: 0xcda050,
       roughnessMap: textures?.metalScratchRoughness ?? null,
       normalMap: textures?.metalScratchNormal ?? null,
       normalScale: new THREE.Vector2(0.58, 0.58),
       roughness: textures ? 0.68 : 0.26,
       metalness: 0.93,
-      anisotropy: 0.7,
-      clearcoat: 0.3,
-      clearcoatRoughness: 0.3,
       envMapIntensity: 1.42,
     }),
   );
   const steelMat = trackMat(
-    new THREE.MeshPhysicalMaterial({
+    new THREE.MeshStandardMaterial({
       color: 0xd0dde5,
       map: textures?.swordRuneAlbedo ?? null,
       roughnessMap: textures?.metalScratchRoughness ?? null,
@@ -235,15 +223,11 @@ export function createHeroVisual(
       normalScale: new THREE.Vector2(1.18, 1.18),
       roughness: textures ? 0.52 : 0.18,
       metalness: 0.97,
-      anisotropy: 0.9,
-      anisotropyRotation: 0.0,
-      clearcoat: 0.48,
-      clearcoatRoughness: 0.16,
       envMapIntensity: 1.6,
     }),
   );
   const silverMat = trackMat(
-    new THREE.MeshPhysicalMaterial({
+    new THREE.MeshStandardMaterial({
       color: 0xeaf8ff,
       map: textures?.swordRuneAlbedo ?? null,
       roughnessMap: textures?.metalScratchRoughness ?? null,
@@ -251,89 +235,86 @@ export function createHeroVisual(
       normalScale: new THREE.Vector2(1.28, 1.28),
       roughness: textures ? 0.42 : 0.12,
       metalness: 0.99,
-      anisotropy: 0.94,
-      anisotropyRotation: 0.0,
       emissive: 0x5caed0,
       emissiveIntensity: 0.72,
-      clearcoat: 0.56,
-      clearcoatRoughness: 0.14,
-      iridescence: 0.25,
-      iridescenceIOR: 1.35,
       envMapIntensity: 1.7,
     }),
   );
   const skinMat = trackMat(
-    new THREE.MeshPhysicalMaterial({
-      color: 0xac8974,
+    new THREE.MeshStandardMaterial({
+      color: 0xc29c84,
+      map: textures?.skinAlbedo ?? null,
+      roughnessMap: textures?.skinRoughness ?? null,
       normalMap: textures?.skinNormal ?? null,
-      normalScale: new THREE.Vector2(0.55, 0.55),
-      roughness: 0.52,
+      normalScale: new THREE.Vector2(0.62, 0.62),
+      roughness: textures ? 0.84 : 0.52,
       metalness: 0.02,
-      sheen: 0.64,
-      sheenRoughness: 0.46,
-      sheenColor: new THREE.Color(0xd69074),
-      clearcoat: 0.16,
-      clearcoatRoughness: 0.56,
-      thickness: 0.48,
     }),
   );
   const stubbleMat = trackMat(
-    new THREE.MeshPhysicalMaterial({
-      color: 0x7e685b,
+    new THREE.MeshStandardMaterial({
+      color: 0x8b7466,
+      map: textures?.skinAlbedo ?? null,
       normalMap: textures?.skinNormal ?? null,
-      normalScale: new THREE.Vector2(0.8, 0.8),
-      roughness: 0.8,
+      normalScale: new THREE.Vector2(0.85, 0.85),
+      roughness: 0.82,
       metalness: 0.02,
-      sheen: 0.3,
-      sheenColor: new THREE.Color(0x9d8678),
     }),
   );
   const scarMat = trackMat(
-    new THREE.MeshPhysicalMaterial({
-      color: 0x733b39,
-      roughness: 0.46,
+    new THREE.MeshStandardMaterial({
+      color: 0x7b3e3b,
+      roughness: 0.44,
       metalness: 0.04,
-      clearcoat: 0.26,
-      clearcoatRoughness: 0.38,
     }),
   );
   const lipMat = trackMat(
-    new THREE.MeshPhysicalMaterial({
-      color: 0x875c54,
-      roughness: 0.44,
-      clearcoat: 0.22,
-      clearcoatRoughness: 0.48,
+    new THREE.MeshStandardMaterial({
+      color: 0x8f5b53,
+      roughness: 0.4,
     }),
   );
   const hairMat = trackMat(
-    new THREE.MeshPhysicalMaterial({
-      color: 0xd4dcde,
-      map: textures?.hairAlbedo ?? null,
-      roughness: 0.62,
-      metalness: 0.08,
-      anisotropy: 0.65,
-      sheen: 0.72,
-      sheenRoughness: 0.44,
-      sheenColor: new THREE.Color(0xf2f8fa),
-      side: THREE.DoubleSide,
+    applyPbrRimSheen(
+      new THREE.MeshStandardMaterial({
+        color: 0xd4dcde,
+        map: textures?.hairAlbedo ?? null,
+        roughness: 0.62,
+        metalness: 0.08,
+        side: THREE.DoubleSide,
+      }),
+      { colorHex: 0xe6f2f6, strength: 0.3, power: 2.7 },
+    ),
+  );
+  const scleraMat = trackMat(
+    new THREE.MeshStandardMaterial({
+      color: 0xe6dfd3,
+      roughness: 0.24,
     }),
   );
   const irisAmberMat = trackMat(
-    new THREE.MeshPhysicalMaterial({
-      color: 0xf7b83c,
-      emissive: 0xdf881c,
-      emissiveIntensity: 1.55,
+    new THREE.MeshStandardMaterial({
+      color: 0xf7c252,
+      map: textures?.eyeIrisAmber ?? null,
+      emissive: 0xd47d16,
+      emissiveIntensity: 0.85,
       roughness: 0.1,
-      clearcoat: 0.95,
-      clearcoatRoughness: 0.06,
+    }),
+  );
+  const corneaMat = trackMat(
+    new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      roughness: 0.02,
+      metalness: 0.0,
+      transparent: true,
+      opacity: 0.22,
+      depthWrite: false,
     }),
   );
   const pupilMat = trackMat(
-    new THREE.MeshPhysicalMaterial({
+    new THREE.MeshStandardMaterial({
       color: 0x050608,
       roughness: 0.08,
-      clearcoat: 1.0,
-      clearcoatRoughness: 0.04,
     }),
   );
   const catchlightMat = trackMat(
@@ -341,50 +322,45 @@ export function createHeroVisual(
       color: 0xffffff,
     }),
   );
-  const socketMat = trackMat(new THREE.MeshStandardMaterial({ color: 0x13100e, roughness: 0.92 }));
+  const socketMat = trackMat(new THREE.MeshStandardMaterial({ color: 0x16110e, roughness: 0.92 }));
   const tuskMat = trackMat(new THREE.MeshStandardMaterial({ color: 0xd9cfb8, roughness: 0.46 }));
+  const toothMat = trackMat(new THREE.MeshStandardMaterial({ color: 0xd9d2c2, roughness: 0.36 }));
   const medallionMat = trackMat(
-    new THREE.MeshPhysicalMaterial({
+    new THREE.MeshStandardMaterial({
       color: 0xcbe8f2,
       roughnessMap: textures?.metalScratchRoughness ?? null,
       normalMap: textures?.metalScratchNormal ?? null,
       roughness: 0.34,
       metalness: 0.96,
-      anisotropy: 0.72,
-      clearcoat: 0.48,
       emissive: 0x76c2dc,
       emissiveIntensity: 1.25,
     }),
   );
   const emberSashMat = trackMat(
-    new THREE.MeshPhysicalMaterial({
+    new THREE.MeshStandardMaterial({
       color: 0x6b241d,
       map: textures?.fabricAlbedo ?? null,
       roughness: 0.82,
       metalness: 0.04,
-      sheen: 0.54,
-      sheenColor: new THREE.Color(0x9b3a2e),
     }),
   );
   const swallowVialMat = trackMat(
-    new THREE.MeshPhysicalMaterial({
+    new THREE.MeshStandardMaterial({
       color: 0x52e088,
       emissive: 0x269e54,
       emissiveIntensity: 1.25,
       roughness: 0.12,
       metalness: 0.05,
-      clearcoat: 0.88,
       transparent: true,
       opacity: 0.88,
     }),
   );
   const oilVialMat = trackMat(
-    new THREE.MeshPhysicalMaterial({
+    new THREE.MeshStandardMaterial({
       color: 0xd9922c,
       emissive: 0x9c5a14,
       emissiveIntensity: 0.78,
       roughness: 0.18,
-      clearcoat: 0.82,
       transparent: true,
       opacity: 0.88,
     }),
@@ -485,13 +461,14 @@ export function createHeroVisual(
   const greaveGeo = trackGeo(new THREE.CylinderGeometry(0.086, 0.066, 0.22, 12, 1, true, -Math.PI * 0.38, Math.PI * 0.76));
   const strapBandGeo = trackGeo(new THREE.TorusGeometry(0.088, 0.012, 6, 14));
   const bootUpperGeo = trackGeo(new THREE.CylinderGeometry(0.085, 0.072, 0.2, 12));
-  const bootFootGeo = trackGeo(new THREE.BoxGeometry(0.135, 0.09, 0.25));
-  const bootToeGeo = trackGeo(new THREE.SphereGeometry(0.068, 8, 6));
-  const bootHeelGeo = trackGeo(new THREE.BoxGeometry(0.11, 0.045, 0.09));
+  const bootFootGeo = trackGeo(new THREE.CylinderGeometry(0.066, 0.072, 0.16, 10));
+  const bootToeGeo = trackGeo(new THREE.SphereGeometry(0.066, 10, 8));
+  const bootHeelGeo = trackGeo(new THREE.CylinderGeometry(0.06, 0.064, 0.055, 8));
   const bootSpurGeo = trackGeo(new THREE.ConeGeometry(0.012, 0.044, 5));
 
   const kneeJoints: THREE.Group[] = [];
   const ankleJoints: THREE.Group[] = [];
+  const toeJoints: THREE.Group[] = [];
   const makeLeg = (side: number) => {
     const hip = new THREE.Group();
     hip.position.set(side * 0.15, -0.02, 0);
@@ -538,18 +515,27 @@ export function createHeroVisual(
     const ankleBuckle = withShadows(new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.024, 0.022, 0.016)), brassMat));
     ankleBuckle.position.set(side * 0.056, 0.025, 0.068);
 
-    const bootFoot = withShadows(new THREE.Mesh(bootFootGeo, darkStrapMat));
-    bootFoot.position.set(0, -0.02, 0.055);
-    const bootToe = withShadows(new THREE.Mesh(bootToeGeo, darkStrapMat));
-    bootToe.scale.set(0.95, 0.56, 1.35);
-    bootToe.position.set(0, -0.035, 0.17);
     const bootHeel = withShadows(new THREE.Mesh(bootHeelGeo, darkStrapMat));
-    bootHeel.position.set(0, -0.055, -0.025);
+    bootHeel.scale.set(0.92, 1.0, 1.15);
+    bootHeel.position.set(0, -0.045, -0.018);
     const bootSpur = withShadows(new THREE.Mesh(bootSpurGeo, steelMat));
     bootSpur.rotation.x = -Math.PI / 2;
-    bootSpur.position.set(0, -0.045, -0.088);
+    bootSpur.position.set(0, -0.042, -0.088);
 
-    ankle.add(ankleStrap, ankleBuckle, bootFoot, bootToe, bootHeel, bootSpur);
+    const toePivot = new THREE.Group();
+    toePivot.position.set(0, -0.035, 0.068);
+    toeJoints.push(toePivot);
+
+    const bootFoot = withShadows(new THREE.Mesh(bootFootGeo, darkStrapMat));
+    bootFoot.rotation.x = Math.PI / 2;
+    bootFoot.scale.set(0.95, 1.0, 0.62);
+    bootFoot.position.set(0, 0.008, 0.018);
+    const bootToe = withShadows(new THREE.Mesh(bootToeGeo, darkStrapMat));
+    bootToe.scale.set(0.92, 0.56, 1.32);
+    bootToe.position.set(0, -0.004, 0.105);
+
+    toePivot.add(bootFoot, bootToe);
+    ankle.add(ankleStrap, ankleBuckle, bootHeel, bootSpur, toePivot);
     knee.add(poleyn, poleynWing, poleynBoss, shin, greave, bootUpper, bootCuff, ankle);
     hip.add(knee);
     return hip;
@@ -559,14 +545,22 @@ export function createHeroVisual(
   pelvisGroup.add(leftLeg, rightLeg);
 
   // =========================================================================
-  // 3. Layered Anatomical Torso Spine Rig, Fluted Brigandine Cuirass & Belt
+  // 3. Multi-Segment Anatomical Spine (Lumbar -> Chest -> Clavicles) & Armor
   // =========================================================================
   const upperBodyGroup = new THREE.Group();
-  upperBodyGroup.position.y = 0.96;
+  upperBodyGroup.position.y = 0.94;
   bodyPivot.add(upperBodyGroup);
 
+  const lumbarGroup = new THREE.Group();
+  upperBodyGroup.add(lumbarGroup);
+
+  const chestGroup = new THREE.Group();
+  chestGroup.position.y = 0.2;
+  lumbarGroup.add(chestGroup);
+
   const upperTorso = new THREE.Group();
-  upperBodyGroup.add(upperTorso);
+  upperTorso.position.y = -0.2;
+  chestGroup.add(upperTorso);
 
   const torsoProfile = [
     new THREE.Vector2(0.2, 0.0),
@@ -605,27 +599,38 @@ export function createHeroVisual(
   gorgetClasp.position.set(0, 0.555, 0.175);
   upperTorso.add(gorget, gorgetTrim, gorgetClasp);
 
-  // Sculpted Pectoral Armor Plates + Central Keel + 3 Fluted Abdominal Lames
-  const pecPlateGeo = trackGeo(new THREE.BoxGeometry(0.15, 0.165, 0.038));
+  // Sculpted Beveled Pectoral Plates + Curved Rib Lames
+  const pecShape = new THREE.Shape();
+  pecShape.moveTo(-0.068, -0.072);
+  pecShape.lineTo(0.066, -0.056);
+  pecShape.quadraticCurveTo(0.082, 0.02, 0.056, 0.075);
+  pecShape.lineTo(-0.052, 0.082);
+  pecShape.quadraticCurveTo(-0.082, 0.01, -0.068, -0.072);
+  const pecPlateGeo = trackGeo(
+    new THREE.ExtrudeGeometry(pecShape, { depth: 0.024, bevelEnabled: true, bevelThickness: 0.012, bevelSize: 0.01, bevelSegments: 2 }),
+  );
   for (const sx of [-1, 1]) {
     const pec = withShadows(new THREE.Mesh(pecPlateGeo, darkPlateMat));
-    pec.position.set(sx * 0.1, 0.425, 0.216);
-    pec.rotation.set(-0.16, sx * 0.24, sx * -0.06);
+    pec.position.set(sx * 0.1, 0.422, 0.205);
+    pec.rotation.set(-0.18, sx * 0.26, sx * -0.06);
     upperTorso.add(pec);
   }
 
-  const sternumStrip = withShadows(new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.066, 0.36, 0.054)), darkStrapMat));
-  sternumStrip.position.set(0, 0.28, 0.228);
-  const sternumKeel = withShadows(new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.022, 0.25, 0.024)), brassMat));
-  sternumKeel.position.set(0, 0.35, 0.246);
+  const sternumStrip = withShadows(new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.028, 0.024, 0.36, 8)), darkStrapMat));
+  sternumStrip.scale.set(1.2, 1.0, 0.72);
+  sternumStrip.position.set(0, 0.28, 0.232);
+  const sternumKeel = withShadows(new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.012, 0.01, 0.25, 6)), brassMat));
+  sternumKeel.position.set(0, 0.35, 0.248);
   upperTorso.add(sternumStrip, sternumKeel);
 
-  const ribPlateGeo = trackGeo(new THREE.BoxGeometry(0.165, 0.052, 0.026));
+  const ribPlateGeo = trackGeo(
+    new THREE.CylinderGeometry(0.248, 0.244, 0.048, 12, 1, false, -0.45, 0.9),
+  );
   for (let r = 0; r < 3; r++) {
     for (const sx of [-1, 1]) {
       const rp = withShadows(new THREE.Mesh(ribPlateGeo, darkPlateMat));
-      rp.position.set(sx * 0.115, 0.19 + r * 0.072, 0.22 - r * 0.004);
-      rp.rotation.set(-0.08, sx * 0.22, sx * -0.14);
+      rp.position.set(sx * 0.02, 0.19 + r * 0.072, 0.01 - r * 0.004);
+      rp.rotation.set(-0.06, sx * 0.32, sx * -0.08);
       upperTorso.add(rp);
     }
   }
@@ -725,13 +730,12 @@ export function createHeroVisual(
 
   // Waist Ember Lantern
   const lanternBodyMat = trackMat(
-    new THREE.MeshPhysicalMaterial({
+    new THREE.MeshStandardMaterial({
       color: 0x202426,
       roughnessMap: textures?.metalScratchRoughness ?? null,
       normalMap: textures?.metalScratchNormal ?? null,
       roughness: 0.46,
       metalness: 0.9,
-      anisotropy: 0.6,
     }),
   );
   const waistLanternMat = trackMat(
@@ -742,8 +746,20 @@ export function createHeroVisual(
       roughness: 0.2,
     }),
   );
+  const lanternHaloMat = trackMat(
+    new THREE.MeshBasicMaterial({
+      color: 0xffb347,
+      transparent: true,
+      opacity: 0.26,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+    }),
+  );
   const waistLantern = new THREE.Group();
   waistLantern.position.set(-0.285, -0.04, 0.06);
+  const bailLink = withShadows(new THREE.Mesh(trackGeo(new THREE.TorusGeometry(0.014, 0.004, 5, 10)), brassMat));
+  bailLink.position.y = 0.082;
+  bailLink.rotation.y = Math.PI / 2;
   const lanternRing = withShadows(new THREE.Mesh(trackGeo(new THREE.TorusGeometry(0.022, 0.005, 5, 10)), brassMat));
   lanternRing.position.y = 0.065;
   const lanternCap = withShadows(new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.026, 0.052, 0.036, 6)), lanternBodyMat));
@@ -751,6 +767,7 @@ export function createHeroVisual(
   const lanternBase = withShadows(new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.044, 0.034, 0.025, 6)), lanternBodyMat));
   lanternBase.position.y = -0.05;
   const lanternGlass = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.032, 0.03, 0.07, 6)), waistLanternMat);
+  const lanternHalo = new THREE.Mesh(trackGeo(new THREE.SphereGeometry(0.095, 10, 8), false), lanternHaloMat);
   const cageBarGeo = trackGeo(new THREE.CylinderGeometry(0.004, 0.004, 0.082, 4));
   for (let c = 0; c < 4; c++) {
     const ang = (c / 4) * Math.PI * 2 + Math.PI / 4;
@@ -758,9 +775,13 @@ export function createHeroVisual(
     bar.position.set(Math.cos(ang) * 0.038, -0.005, Math.sin(ang) * 0.038);
     waistLantern.add(bar);
   }
-  const heroTorchLight = new THREE.PointLight(0xff9c38, 0, 5.5, 1.8);
-  heroTorchLight.position.set(-0.08, 0, 0.08);
-  waistLantern.add(lanternRing, lanternCap, lanternBase, lanternGlass, heroTorchLight);
+  let heroTorchLight: THREE.PointLight | null = null;
+  if (!isSoftwareGl) {
+    heroTorchLight = new THREE.PointLight(0xff9c38, 0, 5.5, 1.8);
+    heroTorchLight.position.set(-0.08, 0, 0.08);
+    waistLantern.add(heroTorchLight);
+  }
+  waistLantern.add(bailLink, lanternRing, lanternCap, lanternBase, lanternGlass, lanternHalo);
   upperTorso.add(waistLantern);
 
   // 3D Sculpted Wolf-Head Vedun Medallion + Neck Chain
@@ -799,7 +820,7 @@ export function createHeroVisual(
   const medEyeR = medEyeL.clone();
   medEyeR.position.x = 0.016;
   medallion.add(medRunicRing, wolfSnout, wolfEarL, wolfEarR, medEyeL, medEyeR);
-  upperBodyGroup.add(medallion);
+  upperTorso.add(medallion);
 
   // Tailored Draped Wolf-Pelt Shoulder Mantle (layered fur tufts)
   const furCollar = withShadows(
@@ -845,29 +866,45 @@ export function createHeroVisual(
   }
 
   // =========================================================================
-  // 4. Articulated Arms + Winged Couters + Vambraces + 2-Phalanx Gauntlets
+  // 4. Scapula Clavicles + Winged Couters + Vambraces + 3-Phalanx Gauntlets
   // =========================================================================
   const upperArmGeo = trackGeo(new THREE.CylinderGeometry(0.078, 0.066, 0.3, 12));
   const elbowCouterGeo = trackGeo(new THREE.SphereGeometry(0.07, 10, 8));
-  const elbowWingGeo = trackGeo(new THREE.BoxGeometry(0.045, 0.06, 0.018));
+  const elbowWingGeo = trackGeo(new THREE.CylinderGeometry(0.028, 0.018, 0.064, 6));
   const forearmGeo = trackGeo(new THREE.CylinderGeometry(0.067, 0.053, 0.28, 12));
-  const gauntletGeo = trackGeo(new THREE.BoxGeometry(0.082, 0.11, 0.095));
+  const gauntletGeo = trackGeo(new THREE.CylinderGeometry(0.044, 0.048, 0.102, 10));
   const cuffRingGeo = trackGeo(new THREE.TorusGeometry(0.062, 0.011, 6, 12));
-  const fingerProxGeo = trackGeo(new THREE.BoxGeometry(0.0155, 0.028, 0.017));
-  const fingerDistGeo = trackGeo(new THREE.BoxGeometry(0.0135, 0.024, 0.015));
+  const fingerProxGeo = trackGeo(new THREE.CylinderGeometry(0.0074, 0.0066, 0.024, 6));
+  const fingerMidGeo = trackGeo(new THREE.CylinderGeometry(0.0065, 0.0056, 0.02, 6));
+  const fingerDistGeo = trackGeo(new THREE.CylinderGeometry(0.0055, 0.0042, 0.016, 6));
+  const thumbProxGeo = trackGeo(new THREE.CylinderGeometry(0.0095, 0.0082, 0.03, 6));
+  const thumbDistGeo = trackGeo(new THREE.CylinderGeometry(0.0078, 0.0058, 0.024, 6));
 
+  const clavicleJoints: THREE.Group[] = [];
   const elbowJoints: THREE.Group[] = [];
   const handJoints: THREE.Group[] = [];
   interface ArticulatedHand {
     fingerProx: THREE.Group[];
+    fingerMid: THREE.Group[];
     fingerDist: THREE.Group[];
     thumbJoint: THREE.Group;
+    thumbDist: THREE.Group;
   }
   const handsMeta: ArticulatedHand[] = [];
 
   const makeArm = (side: number) => {
+    const clavicle = new THREE.Group();
+    clavicle.position.set(side * 0.12, 0.29, 0.01);
+    clavicleJoints.push(clavicle);
+    chestGroup.add(clavicle);
+
     const shoulder = new THREE.Group();
-    shoulder.position.set(side * 0.33, 0.48, 0);
+    shoulder.position.set(side * 0.21, -0.01, -0.01);
+    clavicle.add(shoulder);
+
+    const deltoidCap = withShadows(new THREE.Mesh(trackGeo(new THREE.SphereGeometry(0.084, 10, 8)), chainmailMat));
+    deltoidCap.scale.set(1.02, 0.92, 0.96);
+    shoulder.add(deltoidCap);
 
     const upper = withShadows(new THREE.Mesh(upperArmGeo, chainmailMat));
     upper.position.y = -0.14;
@@ -882,12 +919,15 @@ export function createHeroVisual(
     couter.position.set(side * 0.01, 0.0, -0.032);
     const couterWing = withShadows(new THREE.Mesh(elbowWingGeo, darkPlateMat));
     couterWing.position.set(side * 0.056, 0.0, -0.02);
-    couterWing.rotation.y = side * 0.45;
+    couterWing.rotation.set(0.2, side * 0.45, side * 0.35);
 
     const vambrace = withShadows(new THREE.Mesh(forearmGeo, leatherMat));
     vambrace.position.y = -0.14;
-    const armPlate = withShadows(new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.072, 0.195, 0.045)), darkPlateMat));
-    armPlate.position.set(side * 0.02, -0.14, 0.042);
+    const armPlate = withShadows(
+      new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.068, 0.055, 0.195, 10, 1, false, -0.7, 1.4)), darkPlateMat),
+    );
+    armPlate.position.set(side * 0.008, -0.14, 0.008);
+    armPlate.rotation.y = side * 0.35;
 
     const strap1 = withShadows(new THREE.Mesh(cuffRingGeo, darkStrapMat));
     strap1.rotation.x = Math.PI / 2;
@@ -905,41 +945,61 @@ export function createHeroVisual(
     handJoints.push(hand);
 
     const palm = withShadows(new THREE.Mesh(gauntletGeo, darkStrapMat));
+    palm.scale.set(0.95, 1.0, 0.68);
     palm.position.y = -0.04;
-    const knuckles = withShadows(new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.08, 0.032, 0.068)), darkPlateMat));
-    knuckles.position.set(0, -0.058, 0.03);
+    const knuckles = withShadows(new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.042, 0.04, 0.032, 10)), darkPlateMat));
+    knuckles.scale.set(1.02, 1.0, 0.72);
+    knuckles.position.set(0, -0.062, 0.016);
 
-    // 2-phalanx articulated gauntlet fingers (proximal + distal) + articulated thumb
-    const wrapRingGeo = trackGeo(new THREE.BoxGeometry(0.018, 0.01, 0.02));
+    // 3-phalanx articulated gauntlet fingers (proximal -> middle -> distal) + 2-joint articulated thumb
+    const wrapRingGeo = trackGeo(new THREE.CylinderGeometry(0.009, 0.009, 0.009, 6));
     const fingerProx: THREE.Group[] = [];
+    const fingerMid: THREE.Group[] = [];
     const fingerDist: THREE.Group[] = [];
     for (let f = 0; f < 4; f++) {
       const fOriginX = (-0.027 + f * 0.018) * (side === -1 ? -1 : 1);
+      const lenScale = f === 1 ? 1.06 : f === 2 ? 1.0 : f === 3 ? 0.84 : 0.94;
       const proxGrp = new THREE.Group();
-      proxGrp.position.set(fOriginX, -0.076, 0.032);
+      proxGrp.position.set(fOriginX, -0.078, 0.022);
       const proxMesh = withShadows(new THREE.Mesh(fingerProxGeo, darkPlateMat));
-      proxMesh.position.y = -0.013;
+      proxMesh.scale.y = lenScale;
+      proxMesh.position.y = -0.012 * lenScale;
       const fWrap = withShadows(new THREE.Mesh(wrapRingGeo, leatherMat));
-      fWrap.position.y = -0.012;
+      fWrap.position.y = -0.011 * lenScale;
+
+      const midGrp = new THREE.Group();
+      midGrp.position.set(0, -0.023 * lenScale, 0);
+      const midMesh = withShadows(new THREE.Mesh(fingerMidGeo, darkPlateMat));
+      midMesh.scale.y = lenScale;
+      midMesh.position.y = -0.01 * lenScale;
 
       const distGrp = new THREE.Group();
-      distGrp.position.set(0, -0.026, 0);
+      distGrp.position.set(0, -0.019 * lenScale, 0);
       const distMesh = withShadows(new THREE.Mesh(fingerDistGeo, darkPlateMat));
-      distMesh.position.y = -0.011;
+      distMesh.scale.y = lenScale;
+      distMesh.position.y = -0.008 * lenScale;
+
       distGrp.add(distMesh);
-      proxGrp.add(proxMesh, fWrap, distGrp);
+      midGrp.add(midMesh, distGrp);
+      proxGrp.add(proxMesh, fWrap, midGrp);
       hand.add(proxGrp);
       fingerProx.push(proxGrp);
+      fingerMid.push(midGrp);
       fingerDist.push(distGrp);
     }
 
     const thumbJoint = new THREE.Group();
-    thumbJoint.position.set(-side * 0.042, -0.028, 0.028);
-    const thumbMesh = withShadows(new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.013, 0.015, 0.058, 6)), skinMat));
-    thumbMesh.position.y = -0.024;
-    thumbJoint.add(thumbMesh);
+    thumbJoint.position.set(-side * 0.04, -0.026, 0.026);
+    const thumbProxMesh = withShadows(new THREE.Mesh(thumbProxGeo, leatherMat));
+    thumbProxMesh.position.y = -0.014;
+    const thumbDist = new THREE.Group();
+    thumbDist.position.y = -0.028;
+    const thumbDistMesh = withShadows(new THREE.Mesh(thumbDistGeo, darkPlateMat));
+    thumbDistMesh.position.y = -0.011;
+    thumbDist.add(thumbDistMesh);
+    thumbJoint.add(thumbProxMesh, thumbDist);
 
-    handsMeta.push({ fingerProx, fingerDist, thumbJoint });
+    handsMeta.push({ fingerProx, fingerMid, fingerDist, thumbJoint, thumbDist });
     hand.add(palm, knuckles, thumbJoint);
     elbow.add(couter, couterWing, vambrace, armPlate, strap1, strap2, wristGuard, hand);
     shoulder.add(elbow);
@@ -947,7 +1007,6 @@ export function createHeroVisual(
   };
   const leftArm = makeArm(-1);
   const rightArm = makeArm(1);
-  upperBodyGroup.add(leftArm, rightArm);
 
   // Drawn Diamond-Cross-Section Rune Witcher Sword (Right Hand) + Blade Oil Film Overlay
   const drawnSwordGroup = new THREE.Group();
@@ -962,10 +1021,16 @@ export function createHeroVisual(
   gripRing2.position.y = -0.05;
   const drawnPommel = withShadows(new THREE.Mesh(trackGeo(new THREE.OctahedronGeometry(0.034, 0)), brassMat));
   drawnPommel.position.y = -0.14;
+  const pommelRing = withShadows(new THREE.Mesh(trackGeo(new THREE.TorusGeometry(0.02, 0.0045, 5, 10)), brassMat));
+  pommelRing.position.y = -0.175;
+  pommelRing.rotation.y = Math.PI / 2;
   const drawnGuard = withShadows(new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.29, 0.026, 0.038)), brassMat));
   drawnGuard.position.y = 0.125;
   const guardLanget = withShadows(new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.046, 0.064, 0.046)), brassMat));
   guardLanget.position.y = 0.156;
+  const rainGuard = withShadows(new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.028, 0.038, 0.03, 6)), leatherMat));
+  rainGuard.scale.set(1.2, 1.0, 0.65);
+  rainGuard.position.y = 0.142;
   const guardWingL = withShadows(new THREE.Mesh(trackGeo(new THREE.ConeGeometry(0.018, 0.082, 4)), brassMat));
   guardWingL.rotation.z = 1.25;
   guardWingL.position.set(-0.15, 0.142, 0);
@@ -979,6 +1044,16 @@ export function createHeroVisual(
   drawnBlade.position.y = 0.66;
   const bladeFuller = withShadows(new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.012, 0.84, 0.018)), darkPlateMat));
   bladeFuller.position.y = 0.6;
+  const bladeRuneMat = trackMat(
+    new THREE.MeshStandardMaterial({
+      color: 0x8be4ff,
+      emissive: 0x52c4eb,
+      emissiveIntensity: 1.35,
+      roughness: 0.22,
+    }),
+  );
+  const bladeRuneInlay = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.006, 0.56, 0.021), false), bladeRuneMat);
+  bladeRuneInlay.position.y = 0.52;
   const drawnTip = withShadows(new THREE.Mesh(trackGeo(new THREE.ConeGeometry(0.028, 0.17, 4)), silverMat));
   drawnTip.scale.set(0.9, 1.0, 0.28);
   drawnTip.rotation.y = Math.PI / 4;
@@ -1008,13 +1083,16 @@ export function createHeroVisual(
     gripRing1,
     gripRing2,
     drawnPommel,
+    pommelRing,
     drawnGuard,
     guardLanget,
+    rainGuard,
     guardWingL,
     guardWingR,
     guardRuby,
     drawnBlade,
     bladeFuller,
+    bladeRuneInlay,
     drawnTip,
     oilBladeOverlay,
   );
@@ -1026,7 +1104,13 @@ export function createHeroVisual(
   svarogGroup.position.set(0, -0.05, 0.04);
   svarogGroup.rotation.x = Math.PI;
   const palmBurstMat = trackMat(
-    new THREE.MeshBasicMaterial({ color: 0xffe49e, transparent: true, opacity: 0.95 }),
+    new THREE.MeshBasicMaterial({
+      color: 0xffb347,
+      transparent: true,
+      opacity: 0.68,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+    }),
   );
   const palmBurst = new THREE.Mesh(trackGeo(new THREE.SphereGeometry(0.11, 8, 8)), palmBurstMat);
   palmBurst.position.y = 0.04;
@@ -1051,9 +1135,7 @@ export function createHeroVisual(
     sp.position.set(Math.sin(s * 2.1) * (0.1 + t * 0.14), t, Math.cos(s * 1.7) * (0.1 + t * 0.14));
     svarogGroup.add(sp);
   }
-  const svarogLight = new THREE.PointLight(0xf28c28, 0, 18, 1.3);
-  svarogLight.position.set(0, 1.35, 0);
-  svarogGroup.add(palmBurst, flameCore, flamePlane, flamePlane2, flamePlane3, svarogLight);
+  svarogGroup.add(palmBurst, flameCore, flamePlane, flamePlane2, flamePlane3);
   svarogGroup.visible = false;
   handJoints[0].add(svarogGroup);
 
@@ -1096,49 +1178,77 @@ export function createHeroVisual(
   const chinCleft = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.007, 0.016, 0.008)), socketMat);
   chinCleft.position.set(0, -0.058, 0.115);
 
-  const cheekGeo = trackGeo(new THREE.SphereGeometry(0.03, 10, 8));
+  const cheekGeo = trackGeo(new THREE.SphereGeometry(0.032, 12, 10));
   const cheekL = withShadows(new THREE.Mesh(cheekGeo, skinMat));
-  cheekL.scale.set(0.88, 0.72, 0.95);
-  cheekL.position.set(-0.052, 0.136, 0.093);
+  cheekL.scale.set(0.92, 0.72, 0.96);
+  cheekL.position.set(-0.052, 0.136, 0.092);
   const cheekR = withShadows(cheekL.clone());
   cheekR.position.x = 0.052;
 
-  const lipUpper = withShadows(new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.042, 0.011, 0.016)), lipMat));
-  lipUpper.position.set(0, 0.096, 0.107);
-  const lipLower = withShadows(new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.036, 0.011, 0.015)), lipMat));
-  lipLower.position.set(0, -0.028, 0.094);
+  // Sculpted TubeGeometry Cupid's bow upper lip, lower lip & expressive mouth corners
+  const upperLipCurve = new THREE.CatmullRomCurve3([
+    new THREE.Vector3(-0.023, 0.092, 0.101),
+    new THREE.Vector3(-0.008, 0.097, 0.111),
+    new THREE.Vector3(0.0, 0.095, 0.112),
+    new THREE.Vector3(0.008, 0.097, 0.111),
+    new THREE.Vector3(0.023, 0.092, 0.101),
+  ]);
+  const lipUpper = withShadows(new THREE.Mesh(trackGeo(new THREE.TubeGeometry(upperLipCurve, 12, 0.0052, 6, false)), lipMat));
+
+  const lowerLipCurve = new THREE.CatmullRomCurve3([
+    new THREE.Vector3(-0.02, -0.022, 0.092),
+    new THREE.Vector3(-0.007, -0.028, 0.1),
+    new THREE.Vector3(0.0, -0.029, 0.101),
+    new THREE.Vector3(0.007, -0.028, 0.1),
+    new THREE.Vector3(0.02, -0.022, 0.092),
+  ]);
+  const lipLower = withShadows(new THREE.Mesh(trackGeo(new THREE.TubeGeometry(lowerLipCurve, 12, 0.0058, 6, false)), lipMat));
+
+  const commissureGeo = trackGeo(new THREE.SphereGeometry(0.0055, 6, 5));
+  const commissureL = new THREE.Mesh(commissureGeo, socketMat);
+  commissureL.position.set(-0.022, 0.091, 0.101);
+  const commissureR = commissureL.clone();
+  commissureR.position.x = 0.022;
   jawGroup.add(jaw, beardJaw, chin, chinCleft, lipLower);
 
-  const philtrum = withShadows(new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.008, 0.016, 0.007)), skinMat));
-  philtrum.position.set(0, 0.109, 0.114);
+  // Recessed dark mouth cavity + subtle upper teeth strip visible during open-mouth speech/exertion
+  const mouthInterior = new THREE.Mesh(trackGeo(new THREE.SphereGeometry(0.018, 10, 8)), socketMat);
+  mouthInterior.scale.set(1.25, 0.65, 0.72);
+  mouthInterior.position.set(0, 0.086, 0.095);
+  const teethUpper = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.024, 0.0055, 0.008)), toothMat);
+  teethUpper.position.set(0, 0.089, 0.104);
+
+  const philtrum = withShadows(new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.0036, 0.0044, 0.015, 6)), skinMat));
+  philtrum.position.set(0, 0.106, 0.113);
 
   const browRidge = withShadows(new THREE.Mesh(trackGeo(new THREE.SphereGeometry(0.072, 14, 10)), skinMat));
   browRidge.scale.set(1.24, 0.25, 0.8);
   browRidge.position.set(0, 0.184, 0.096);
 
-  const noseBridge = withShadows(new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.01, 0.017, 0.064, 8)), skinMat));
+  const noseBridge = withShadows(new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.01, 0.017, 0.064, 10)), skinMat));
   noseBridge.position.set(0, 0.148, 0.121);
   noseBridge.rotation.x = -0.35;
-  const noseTip = withShadows(new THREE.Mesh(trackGeo(new THREE.SphereGeometry(0.014, 8, 6)), skinMat));
+  const noseTip = withShadows(new THREE.Mesh(trackGeo(new THREE.SphereGeometry(0.014, 10, 8)), skinMat));
   noseTip.position.set(0, 0.122, 0.133);
-  const noseWingGeo = trackGeo(new THREE.SphereGeometry(0.01, 6, 5));
+  const noseWingGeo = trackGeo(new THREE.SphereGeometry(0.01, 8, 6));
   const noseWingL = withShadows(new THREE.Mesh(noseWingGeo, skinMat));
   noseWingL.position.set(-0.013, 0.121, 0.124);
   const noseWingR = withShadows(noseWingL.clone());
   noseWingR.position.x = 0.013;
-  const nostrilGeo = trackGeo(new THREE.SphereGeometry(0.0052, 5, 4));
+  const nostrilGeo = trackGeo(new THREE.SphereGeometry(0.0052, 6, 5));
   const nostrilL = new THREE.Mesh(nostrilGeo, socketMat);
   nostrilL.position.set(-0.0085, 0.115, 0.126);
   const nostrilR = nostrilL.clone();
   nostrilR.position.x = 0.0085;
 
-  // Signature jagged witcher scar across left cheek and brow + brow notch
-  const scar = withShadows(new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.01, 0.088, 0.014)), scarMat));
-  scar.position.set(-0.049, 0.162, 0.117);
-  scar.rotation.z = 0.34;
-  const scarLower = withShadows(new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.008, 0.045, 0.012)), scarMat));
-  scarLower.position.set(-0.062, 0.124, 0.11);
-  scarLower.rotation.z = 0.2;
+  // Signature jagged witcher scar sculpted as curved ridge across left brow & cheek
+  const scarCurve = new THREE.CatmullRomCurve3([
+    new THREE.Vector3(-0.034, 0.2, 0.111),
+    new THREE.Vector3(-0.048, 0.168, 0.118),
+    new THREE.Vector3(-0.056, 0.142, 0.116),
+    new THREE.Vector3(-0.068, 0.106, 0.106),
+  ]);
+  const scar = withShadows(new THREE.Mesh(trackGeo(new THREE.TubeGeometry(scarCurve, 12, 0.0042, 6, false)), scarMat));
 
   const earGeo = trackGeo(new THREE.TorusGeometry(0.022, 0.008, 6, 12, Math.PI * 1.45));
   const earL = withShadows(new THREE.Mesh(earGeo, skinMat));
@@ -1154,7 +1264,11 @@ export function createHeroVisual(
     jawGroup,
     cheekL,
     cheekR,
+    mouthInterior,
+    teethUpper,
     lipUpper,
+    commissureL,
+    commissureR,
     philtrum,
     browRidge,
     noseBridge,
@@ -1164,51 +1278,83 @@ export function createHeroVisual(
     nostrilL,
     nostrilR,
     scar,
-    scarLower,
     earL,
     earR,
   );
 
-  // Pivotable Eye Globes (Iris + Slit Pupil + Catchlight) + Animated Eyelids & Expressive Brows
+  // Pivotable Eye Globes (Sclera + Textured Iris + Slit Pupil + Cornea) & Spherical Eyelid Pivots
   const eyeGlobes: THREE.Group[] = [];
-  const eyelidsTop: THREE.Mesh[] = [];
-  const eyelidsBot: THREE.Mesh[] = [];
+  const slitPupils: THREE.Mesh[] = [];
+  const eyelidTopPivots: THREE.Group[] = [];
+  const eyelidBotPivots: THREE.Group[] = [];
   const eyebrows: THREE.Mesh[] = [];
+  const browCurveGeo = trackGeo(
+    new THREE.TubeGeometry(
+      new THREE.CatmullRomCurve3([
+        new THREE.Vector3(-0.022, -0.002, 0),
+        new THREE.Vector3(0, 0.003, 0.004),
+        new THREE.Vector3(0.022, -0.003, -0.002),
+      ]),
+      8,
+      0.0052,
+      6,
+      false,
+    ),
+    false,
+  );
+  const upperLidShellGeo = trackGeo(
+    new THREE.SphereGeometry(0.0168, 12, 8, 0, Math.PI * 2, 0, Math.PI * 0.52),
+  );
+  const lowerLidShellGeo = trackGeo(
+    new THREE.SphereGeometry(0.0164, 12, 8, 0, Math.PI * 2, Math.PI * 0.62, Math.PI * 0.36),
+  );
+
   for (const side of [-1, 1]) {
-    const socket = new THREE.Mesh(trackGeo(new THREE.SphereGeometry(0.024, 10, 8)), socketMat);
+    const socket = new THREE.Mesh(trackGeo(new THREE.SphereGeometry(0.024, 10, 8), false), socketMat);
     socket.scale.set(1.12, 0.78, 0.72);
     socket.position.set(side * 0.042, 0.165, 0.102);
 
     const eyeGlobe = new THREE.Group();
     eyeGlobe.position.set(side * 0.042, 0.165, 0.106);
 
-    const iris = new THREE.Mesh(trackGeo(new THREE.SphereGeometry(0.013, 10, 8)), irisAmberMat);
-    iris.position.set(0, 0, 0.009);
+    const sclera = new THREE.Mesh(trackGeo(new THREE.SphereGeometry(0.0148, 12, 10), false), scleraMat);
+    const iris = new THREE.Mesh(trackGeo(new THREE.SphereGeometry(0.0095, 12, 10), false), irisAmberMat);
+    iris.position.set(0, 0, 0.0074);
 
-    const slitPupil = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.0038, 0.016, 0.004)), pupilMat);
-    slitPupil.position.set(0, 0, 0.021);
+    const slitPupil = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.0018, 0.0018, 0.0135, 6), false), pupilMat);
+    slitPupil.scale.set(1.0, 1.0, 0.35);
+    slitPupil.position.set(0, 0, 0.0162);
+    slitPupils.push(slitPupil);
 
-    const catchlight = new THREE.Mesh(trackGeo(new THREE.SphereGeometry(0.0026, 5, 4)), catchlightMat);
-    catchlight.position.set(0.0042, 0.004, 0.0225);
+    const cornea = new THREE.Mesh(trackGeo(new THREE.SphereGeometry(0.0156, 12, 10), false), corneaMat);
+    const catchlight = new THREE.Mesh(trackGeo(new THREE.SphereGeometry(0.0022, 6, 5), false), catchlightMat);
+    catchlight.position.set(0.0038, 0.0038, 0.0168);
 
-    eyeGlobe.add(iris, slitPupil, catchlight);
+    eyeGlobe.add(sclera, iris, slitPupil, cornea, catchlight);
     eyeGlobes.push(eyeGlobe);
 
-    const eyelidTop = withShadows(new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.032, 0.009, 0.018)), skinMat));
-    eyelidTop.position.set(side * 0.042, 0.174, 0.117);
-    eyelidTop.rotation.z = side * -0.09;
-    eyelidsTop.push(eyelidTop);
+    // Anatomical spherical-cap eyelid pivots seated at exact eyeball center
+    const eyelidTopPivot = new THREE.Group();
+    eyelidTopPivot.position.set(side * 0.042, 0.165, 0.106);
+    const upperCap = withShadows(new THREE.Mesh(upperLidShellGeo, skinMat));
+    upperCap.scale.set(1.12, 1.0, 1.04);
+    upperCap.rotation.z = side * -0.06;
+    eyelidTopPivot.add(upperCap);
+    eyelidTopPivots.push(eyelidTopPivot);
 
-    const eyelidBot = withShadows(new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.028, 0.006, 0.014)), skinMat));
-    eyelidBot.position.set(side * 0.042, 0.155, 0.116);
-    eyelidsBot.push(eyelidBot);
+    const eyelidBotPivot = new THREE.Group();
+    eyelidBotPivot.position.set(side * 0.042, 0.165, 0.106);
+    const lowerCap = withShadows(new THREE.Mesh(lowerLidShellGeo, skinMat));
+    lowerCap.scale.set(1.1, 1.0, 1.02);
+    eyelidBotPivot.add(lowerCap);
+    eyelidBotPivots.push(eyelidBotPivot);
 
-    const eyebrow = withShadows(new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.045, 0.011, 0.016)), hairMat));
-    eyebrow.position.set(side * 0.043, 0.186, 0.122);
+    const eyebrow = withShadows(new THREE.Mesh(browCurveGeo, hairMat));
+    eyebrow.position.set(side * 0.043, 0.187, 0.12);
     eyebrow.rotation.z = side * -0.14;
     eyebrows.push(eyebrow);
 
-    headGroup.add(socket, eyeGlobe, eyelidTop, eyelidBot, eyebrow);
+    headGroup.add(socket, eyeGlobe, eyelidTopPivot, eyelidBotPivot, eyebrow);
   }
 
   // Layered Sleek Silver-Ash Witcher Hair + Temple Locks + Windswept Sideburns + Articulated Ponytail
@@ -1280,6 +1426,11 @@ export function createHeroVisual(
   );
   hoodLeatherTrim.position.set(0, 0.164, 0.052);
   hoodLeatherTrim.rotation.set(0.28, 0, -Math.PI * 0.13);
+  const hoodEmbroidery = withShadows(
+    new THREE.Mesh(trackGeo(new THREE.TorusGeometry(0.151, 0.0085, 5, 20, Math.PI * 1.18)), embroideryTrimMat),
+  );
+  hoodEmbroidery.position.set(0, 0.165, 0.062);
+  hoodEmbroidery.rotation.set(0.3, 0, -Math.PI * 0.09);
   const cowlCollarFold = withShadows(
     new THREE.Mesh(trackGeo(new THREE.TorusGeometry(0.132, 0.024, 8, 18, Math.PI * 1.38)), cloakMat),
   );
@@ -1290,7 +1441,9 @@ export function createHeroVisual(
     const grommet = withShadows(new THREE.Mesh(trackGeo(new THREE.TorusGeometry(0.012, 0.004, 5, 8)), brassMat));
     grommet.position.set(gx, 0.166, 0.092);
     grommet.rotation.y = gx < 0 ? -0.45 : 0.45;
-    hoodGroup.add(grommet);
+    const cowlPin = withShadows(new THREE.Mesh(trackGeo(new THREE.OctahedronGeometry(0.011, 0)), brassMat));
+    cowlPin.position.set(gx * 0.92, 0.03, 0.115);
+    hoodGroup.add(grommet, cowlPin);
   }
   for (const side of [-1, 1]) {
     const cheekFold = withShadows(new THREE.Mesh(trackGeo(new THREE.ConeGeometry(0.058, 0.25, 8)), cloakMat));
@@ -1302,29 +1455,42 @@ export function createHeroVisual(
   const hoodTail = withShadows(new THREE.Mesh(trackGeo(new THREE.ConeGeometry(0.085, 0.27, 8)), cloakMat));
   hoodTail.position.set(0, 0.165, -0.18);
   hoodTail.rotation.x = -Math.PI * 0.62;
-  hoodGroup.add(hoodCrown, hoodPeak, browShadowVeil, hoodLeatherTrim, cowlCollarFold, hoodTail);
+  hoodGroup.add(hoodCrown, hoodPeak, browShadowVeil, hoodLeatherTrim, hoodEmbroidery, cowlCollarFold, hoodTail);
   headGroup.add(hoodGroup);
 
   const ponytailGroup = new THREE.Group();
   ponytailGroup.position.set(0, 0.135, -0.128);
   const hairTie = withShadows(new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.028, 0.026, 0.024, 8)), darkStrapMat));
   hairTie.rotation.x = Math.PI / 2 - 0.35;
-  const hairTie2 = withShadows(hairTie.clone());
-  hairTie2.position.set(0, -0.18, -0.08);
-  const braidCurve = new THREE.CatmullRomCurve3([
+  const upperBraidCurve = new THREE.CatmullRomCurve3([
     new THREE.Vector3(0, 0.0, 0.0),
     new THREE.Vector3(0, -0.08, -0.055),
-    new THREE.Vector3(0, -0.19, -0.085),
-    new THREE.Vector3(0, -0.3, -0.078),
+    new THREE.Vector3(0, -0.18, -0.08),
   ]);
-  const braidTube = withShadows(new THREE.Mesh(trackGeo(new THREE.TubeGeometry(braidCurve, 14, 0.024, 7, false)), hairMat));
-  const braidTip = withShadows(new THREE.Mesh(trackGeo(new THREE.ConeGeometry(0.022, 0.12, 6)), hairMat));
-  braidTip.position.set(0, -0.34, -0.072);
+  const upperBraidTube = withShadows(
+    new THREE.Mesh(trackGeo(new THREE.TubeGeometry(upperBraidCurve, 8, 0.024, 7, false)), hairMat),
+  );
+
+  const ponytailTipGroup = new THREE.Group();
+  ponytailTipGroup.position.set(0, -0.18, -0.08);
+  const hairTie2 = withShadows(hairTie.clone());
+  const lowerBraidCurve = new THREE.CatmullRomCurve3([
+    new THREE.Vector3(0, 0.0, 0.0),
+    new THREE.Vector3(0, -0.06, -0.008),
+    new THREE.Vector3(0, -0.12, 0.002),
+  ]);
+  const lowerBraidTube = withShadows(
+    new THREE.Mesh(trackGeo(new THREE.TubeGeometry(lowerBraidCurve, 7, 0.019, 7, false)), hairMat),
+  );
+  const braidTip = withShadows(new THREE.Mesh(trackGeo(new THREE.ConeGeometry(0.021, 0.12, 6)), hairMat));
+  braidTip.position.set(0, -0.16, 0.006);
   braidTip.rotation.x = Math.PI;
-  ponytailGroup.add(hairTie, hairTie2, braidTube, braidTip);
+  ponytailTipGroup.add(hairTie2, lowerBraidTube, braidTip);
+
+  ponytailGroup.add(hairTie, upperBraidTube, ponytailTipGroup);
   headGroup.add(ponytailGroup);
 
-  upperBodyGroup.add(headGroup);
+  upperTorso.add(headGroup);
 
   // =========================================================================
   // 6. High-Resolution Dynamic Cloak (10x14 Cloth + Brass Cloak Chain)
@@ -1344,17 +1510,24 @@ export function createHeroVisual(
   }
   cloakGeo.computeVertexNormals();
   const cloakRestPositions = new Float32Array(cPos.array);
+  const cloakSim = new CloakVerletSim(cloakRestPositions, {
+    cols: 11,
+    rows: 15,
+    gravity: 9.2,
+    damping: 0.905,
+    constraintIterations: 3,
+  });
 
   const cloak = withShadows(new THREE.Mesh(cloakGeo, cloakMat));
   cloak.position.set(0, 0.0, -0.18);
-  upperBodyGroup.add(cloak);
+  upperTorso.add(cloak);
 
   // Shoulder Cloak Brooches + Connecting Brass Mantle Chain
   for (const side of [-1, 1]) {
     const clasp = withShadows(new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.026, 0.026, 0.016, 10)), brassMat));
     clasp.rotation.x = Math.PI / 2 - 0.25;
     clasp.position.set(side * 0.175, 0.525, 0.142);
-    upperBodyGroup.add(clasp);
+    upperTorso.add(clasp);
   }
   const cloakChainCurve = new THREE.CatmullRomCurve3([
     new THREE.Vector3(-0.17, 0.52, 0.155),
@@ -1364,7 +1537,7 @@ export function createHeroVisual(
     new THREE.Vector3(0.17, 0.52, 0.155),
   ]);
   const cloakChain = withShadows(new THREE.Mesh(trackGeo(new THREE.TubeGeometry(cloakChainCurve, 14, 0.0055, 5, false)), brassMat));
-  upperBodyGroup.add(cloakChain);
+  upperTorso.add(cloakChain);
 
   // =========================================================================
   // 7. Crossed Steel & Silver Witcher Scabbards on Back
@@ -1388,17 +1561,20 @@ export function createHeroVisual(
     const chape = withShadows(new THREE.Mesh(trackGeo(new THREE.ConeGeometry(0.036, 0.115, 4)), brassMat));
     chape.position.y = -0.57;
     chape.rotation.x = Math.PI;
+    const hiltGroup = new THREE.Group();
     const hilt = withShadows(new THREE.Mesh(hiltGeo, darkStrapMat));
     hilt.position.y = 0.66;
     const guard = withShadows(new THREE.Mesh(guardGeo, bladeMat));
     guard.position.y = 0.54;
     const pommel = withShadows(new THREE.Mesh(pommelGeo, bladeMat));
     pommel.position.y = 0.81;
-    grp.add(scabbard, throat, midBand, chape, hilt, guard, pommel);
-    return grp;
+    hiltGroup.add(hilt, guard, pommel);
+    grp.add(scabbard, throat, midBand, chape, hiltGroup);
+    return { grp, hiltGroup };
   };
-  upperBodyGroup.add(buildBladeOnBack(0.42, -0.05, steelMat));
-  upperBodyGroup.add(buildBladeOnBack(-0.34, 0.07, silverMat));
+  const steelBack = buildBladeOnBack(0.42, -0.05, steelMat);
+  const silverBack = buildBladeOnBack(-0.34, 0.07, silverMat);
+  upperTorso.add(steelBack.grp, silverBack.grp);
 
   // =========================================================================
   // 8. State & Zero-GC Biomechanical Full-Body + Facial Animation Loop
@@ -1408,15 +1584,129 @@ export function createHeroVisual(
   let smoothHeadYaw = 0;
   let smoothKneeSquat = 0;
   let smoothChestTwist = 0;
+  let smoothLumbarTwist = 0;
   let smoothEyeYaw = 0;
   let smoothJawOpen = 0;
+  let smoothSwim = 0;
+  let smoothFlight = 0;
+  let smoothSlopeDip = 0;
+  let smoothSwordGrip = 0.34;
+  let smoothLeftSignBlend = 0;
   let prevActorYaw = Math.PI;
   let smoothTurnRate = 0;
+  let prevRootX = 0;
+  let prevRootZ = 4.5;
+  let rootInit = false;
   let animClock = 0;
   let currentStance: HeroStance = 'idle';
+  let currentBlade: BladeKind = 'silver';
   let bladeDrawn = false;
   let currentOil: OilKind = 'none';
   let cloakFrameCounter = 0;
+  let lastMedallionMode = -1;
+
+  const _motionOut: FullBodyMotionOutput = {
+    lumbarPitch: 0,
+    lumbarYaw: 0,
+    lumbarRoll: 0,
+    chestPitch: 0,
+    chestYaw: 0,
+    clavicleRaiseL: 0,
+    clavicleRaiseR: 0,
+    clavicleProtractL: 0,
+    clavicleProtractR: 0,
+    toeBendL: 0,
+    toeBendR: 0,
+    flightFactor: 0,
+    flightWingSpread: 0,
+    flightPitch: 0,
+    swimFactor: 0,
+    swimStroke: 0,
+    swimKick: 0,
+    fencingFactor: 0,
+    wristTwistR: 0,
+    rangedAimFactor: 0,
+    rangedTriggerCurl: 0,
+  };
+  const _bioOut: GaitBiomechanics = {
+    runBlend: 0,
+    turnBank: 0,
+    strideBounce: 0,
+    pelvisTwist: 0,
+    chestTwist: 0,
+    anklePush: 0,
+  };
+  const _faceOut: FacialExpressionOutput = {
+    topLidDrop: 0,
+    botLidLift: 0,
+    eyeSquint: 0,
+    browFurrow: 0,
+    browRaise: 0,
+    jawOpen: 0,
+    lipSpread: 0,
+    lipCornerPull: 0,
+    lipPucker: 0,
+    irisDilation: 0,
+  };
+  const _bioIn: Parameters<typeof computeGaitBiomechanics>[0] = {
+    speed: 0,
+    walkSpeed: 5.8,
+    isMoving: false,
+    isDashing: false,
+    isGrounded: true,
+    gaitPhase: 0,
+    turnRateRadPerSec: 0,
+    breath: 0,
+  };
+  const _motionIn: FullBodyMotionInput = {
+    elapsed: 0,
+    runBlend: 0,
+    gaitPhase: 0,
+    isMoving: false,
+    isDashing: false,
+    isGrounded: true,
+    vy: 0,
+    waterDepth: 0,
+    breath: 0,
+    turnBank: 0,
+    attackPhase: 'idle',
+    attackHeavy: false,
+    comboIndex: 0,
+    castingSign: null,
+    activeAbility: null,
+    currentStance: 'idle',
+    hurtFlash: false,
+  };
+  const _faceIn: FacialExpressionInput = {
+    elapsed: 0,
+    seedOffset: 0.7,
+    isTalking: false,
+    attackPhase: 'idle',
+    attackHeavy: false,
+    castingSign: null,
+    activeAbility: null,
+    hurtFlash: false,
+    senseActive: false,
+    isDashing: false,
+    isGrounded: true,
+    waterDepth: 0,
+  };
+  const _cloakIn: CloakStepInput = {
+    dt: 0.016,
+    elapsed: 0,
+    moveSpeed: 0,
+    walkSpeed: 5.8,
+    runBlend: 0,
+    isDashing: false,
+    isGrounded: true,
+    vy: 0,
+    waterDepth: 0,
+    turnRate: 0,
+    leanAngle: 0,
+    windScale: 1.0,
+    swingImpulse: 0,
+    gustPhase: 0,
+  };
 
   const applyOilAppearance = (oil: OilKind) => {
     currentOil = oil;
@@ -1433,6 +1723,12 @@ export function createHeroVisual(
     }
   };
 
+  const syncBackScabbardHilts = () => {
+    const isDrawn = drawnSwordGroup.visible;
+    steelBack.hiltGroup.visible = !(isDrawn && currentBlade === 'steel');
+    silverBack.hiltGroup.visible = !(isDrawn && currentBlade === 'silver');
+  };
+
   return {
     root,
     bodyPivot,
@@ -1447,18 +1743,29 @@ export function createHeroVisual(
       drawnSwordGroup.visible =
         bladeDrawn || stance === 'silver_ready' || stance === 'svarog' || stance === 'steel_ready';
       svarogGroup.visible = stance === 'svarog';
-      svarogLight.intensity = stance === 'svarog' ? 4.8 : 0;
+      syncBackScabbardHilts();
     },
     setBlade(blade, tier, drawn, activeOil) {
+      currentBlade = blade;
       bladeDrawn = drawn;
       drawnSwordGroup.visible = drawn || currentStance !== 'idle';
       const activeMat = blade === 'silver' ? silverMat : steelMat;
       drawnBlade.material = activeMat;
       drawnTip.material = activeMat;
       silverMat.emissiveIntensity = 0.72 + (tier - 1) * 0.42;
+      if (blade === 'silver') {
+        bladeRuneMat.color.setHex(0x8be4ff);
+        bladeRuneMat.emissive.setHex(0x52c4eb);
+        bladeRuneMat.emissiveIntensity = 1.25 + (tier - 1) * 0.35;
+      } else {
+        bladeRuneMat.color.setHex(0xf2a858);
+        bladeRuneMat.emissive.setHex(0xd46a1c);
+        bladeRuneMat.emissiveIntensity = 0.8 + (tier - 1) * 0.3;
+      }
       if (activeOil !== undefined) {
         applyOilAppearance(activeOil);
       }
+      syncBackScabbardHilts();
     },
     update({
       x,
@@ -1471,6 +1778,9 @@ export function createHeroVisual(
       moveSpeed = isDashing ? 11.5 : isMoving ? 5.6 : 0,
       walkSpeed = 5.8,
       isGrounded = true,
+      vy = 0,
+      waterDepth = 0,
+      slopeDip = 0,
       squashY = 1,
       attackPhase = 'idle',
       comboIndex = 0,
@@ -1479,6 +1789,7 @@ export function createHeroVisual(
       activeAbility = null,
       abilityProgress = 0,
       hurtFlash = false,
+      senseActive = false,
       lookYaw = 0,
       nearCampfire = false,
       isTalking = false,
@@ -1487,7 +1798,15 @@ export function createHeroVisual(
       dt,
     }) {
       root.position.set(x, y, z);
-      root.rotation.y = yaw;
+      const safeDt = Math.max(0.005, dt);
+      const dxRoot = x - prevRootX;
+      const dzRoot = z - prevRootZ;
+      const jumpDistSq = rootInit ? dxRoot * dxRoot + dzRoot * dzRoot : 9999;
+      prevRootX = x;
+      prevRootZ = z;
+      rootInit = true;
+      const yawAlpha = jumpDistSq > 6.25 ? 1 : Math.min(1, 1 - Math.exp(-22 * safeDt));
+      slerpActorYaw(root.quaternion, yaw, yawAlpha);
       animClock += Math.max(0.001, dt);
 
       if (activeOil !== undefined && activeOil !== currentOil) {
@@ -1505,24 +1824,46 @@ export function createHeroVisual(
       const breath = Math.sin(t * 1.18);
       const weightShift = isMoving || !isGrounded ? 0 : Math.sin(t * 0.44);
 
-      const safeDt = Math.max(0.005, dt);
       const instantTurnRate = wrapAngleRad(yaw - prevActorYaw) / safeDt;
       prevActorYaw = yaw;
       smoothTurnRate = expDamp(smoothTurnRate, instantTurnRate, 10, dt);
 
-      const bio = computeGaitBiomechanics({
-        speed: moveSpeed,
-        walkSpeed,
-        isMoving,
-        isDashing,
-        isGrounded,
-        gaitPhase,
-        turnRateRadPerSec: smoothTurnRate,
-        breath,
-      });
+      _bioIn.speed = moveSpeed;
+      _bioIn.walkSpeed = walkSpeed;
+      _bioIn.isMoving = isMoving;
+      _bioIn.isDashing = isDashing;
+      _bioIn.isGrounded = isGrounded;
+      _bioIn.gaitPhase = gaitPhase;
+      _bioIn.turnRateRadPerSec = smoothTurnRate;
+      _bioIn.breath = breath;
+      const bio = computeGaitBiomechanics(_bioIn, _bioOut);
+
+      _motionIn.elapsed = animClock;
+      _motionIn.runBlend = bio.runBlend;
+      _motionIn.gaitPhase = gaitPhase;
+      _motionIn.isMoving = isMoving;
+      _motionIn.isDashing = isDashing;
+      _motionIn.isGrounded = isGrounded;
+      _motionIn.vy = vy;
+      _motionIn.waterDepth = waterDepth;
+      _motionIn.breath = breath;
+      _motionIn.turnBank = bio.turnBank;
+      _motionIn.attackPhase = attackPhase;
+      _motionIn.attackHeavy = attackHeavy;
+      _motionIn.comboIndex = comboIndex;
+      _motionIn.castingSign = castingSign;
+      _motionIn.activeAbility = activeAbility;
+      _motionIn.currentStance = currentStance;
+      _motionIn.hurtFlash = hurtFlash;
+      const fullBio = computeFullBodyMotion(_motionIn, _motionOut);
+
+      smoothSwim = expDamp(smoothSwim, fullBio.swimFactor, 8, dt);
+      smoothFlight = expDamp(smoothFlight, fullBio.flightFactor, 12, dt);
+      smoothSlopeDip = expDamp(smoothSlopeDip, isGrounded ? slopeDip : 0, 14, dt);
 
       const stride = !isGrounded ? 0.55 : isMoving ? Math.sin(gaitPhase) : 0;
-      bodyPivot.position.y = bio.strideBounce;
+      bodyPivot.position.y =
+        bio.strideBounce - smoothSlopeDip - smoothSwim * 0.08 + smoothSwim * Math.abs(fullBio.swimStroke) * 0.04;
       bodyPivot.position.x = weightShift * 0.022;
 
       pelvisGroup.rotation.y = bio.pelvisTwist;
@@ -1535,9 +1876,9 @@ export function createHeroVisual(
       const targetLean = isDashing
         ? 0.42
         : !isGrounded
-          ? 0.14
+          ? 0.1 + fullBio.flightPitch
           : isMoving
-            ? 0.08 + bio.runBlend * 0.14
+            ? 0.08 + bio.runBlend * 0.14 + smoothSwim * 0.16
             : currentStance !== 'idle'
               ? 0.16
               : 0.02 + breath * 0.012 + heatLean;
@@ -1546,80 +1887,130 @@ export function createHeroVisual(
       upperBodyGroup.rotation.x = smoothLean;
       upperBodyGroup.rotation.z = smoothBank;
 
-      // Head Look-At + Counter-Balance Pitch + Saccadic Cat-Eye Tracking + Blink + Jaw/Lip Speech
+      // Lumbar -> Thoracic spine articulation + Clavicles
+      smoothLumbarTwist = expDamp(smoothLumbarTwist, fullBio.lumbarYaw, 14, dt);
+      lumbarGroup.rotation.x = fullBio.lumbarPitch * 0.4;
+      lumbarGroup.rotation.y = smoothLumbarTwist;
+      lumbarGroup.rotation.z = fullBio.lumbarRoll * 0.5;
+
+      chestGroup.rotation.x = fullBio.chestPitch;
+      clavicleJoints[0].rotation.z = -fullBio.clavicleRaiseL;
+      clavicleJoints[0].rotation.y = fullBio.clavicleProtractL;
+      clavicleJoints[1].rotation.z = fullBio.clavicleRaiseR;
+      clavicleJoints[1].rotation.y = -fullBio.clavicleProtractR;
+
+      // Head Look-At + Counter-Balance Pitch + Saccadic Cat-Eye Tracking + Spherical Eyelids + Sculpted Lips
       const clampedHeadTarget = Math.max(-0.62, Math.min(0.62, lookYaw));
       smoothHeadYaw = expDamp(smoothHeadYaw, clampedHeadTarget, 8.5, dt);
-      headGroup.rotation.y = smoothHeadYaw;
-      headGroup.rotation.x = !isGrounded ? -0.1 : heatLean * 0.4 + breath * 0.025 - smoothLean * 0.45;
-      headGroup.rotation.z = -smoothBank * 0.45;
+      const swimBreatheTilt = smoothSwim > 0.25 && isMoving ? Math.sin(animClock * 4.4) * 0.14 * smoothSwim : 0;
+      headGroup.rotation.y = smoothHeadYaw + swimBreatheTilt;
+      headGroup.rotation.x = !isGrounded ? -0.14 - fullBio.flightPitch * 0.4 : heatLean * 0.4 + breath * 0.025 - smoothLean * 0.45 - smoothSwim * 0.12;
+      headGroup.rotation.z = -smoothBank * 0.45 + swimBreatheTilt * 0.55;
+
+      _faceIn.elapsed = animClock;
+      _faceIn.seedOffset = 0.7;
+      _faceIn.isTalking = isTalking;
+      _faceIn.attackPhase = attackPhase;
+      _faceIn.attackHeavy = attackHeavy;
+      _faceIn.castingSign = castingSign;
+      _faceIn.activeAbility = activeAbility;
+      _faceIn.hurtFlash = hurtFlash;
+      _faceIn.senseActive = senseActive;
+      _faceIn.isDashing = isDashing;
+      _faceIn.isGrounded = isGrounded;
+      _faceIn.waterDepth = waterDepth;
+      const face = evaluateFacialExpression(_faceIn, _faceOut);
 
       const saccade = isMoving || attackPhase !== 'idle' ? 0 : Math.sin(animClock * 1.45) * 0.055;
       const targetEyeYaw = Math.max(-0.34, Math.min(0.34, lookYaw * 0.42 + saccade));
       smoothEyeYaw = expDamp(smoothEyeYaw, targetEyeYaw, 15, dt);
-      const combatFocus = attackPhase !== 'idle' || hurtFlash || Boolean(castingSign) ? 0.32 : 0;
-      const blink = evaluateEyelidBlink(animClock, 0.7, combatFocus);
-      const browFurrow = attackPhase !== 'idle' || castingSign ? -0.22 : hurtFlash ? -0.26 : -0.13;
+
+      const pupilScaleX = 1.0 + (face.irisDilation ?? 0) * 1.45;
       for (let ei = 0; ei < 2; ei++) {
         const s = ei === 0 ? -1 : 1;
         eyeGlobes[ei].rotation.y = smoothEyeYaw;
         eyeGlobes[ei].rotation.x = !isGrounded ? -0.08 : 0;
-        eyelidsTop[ei].position.y = 0.174 - blink.topDrop * 0.011;
-        eyelidsTop[ei].scale.y = 1 + blink.topDrop * 1.25;
-        eyelidsBot[ei].position.y = 0.155 + blink.bottomLift * 0.006;
-        eyebrows[ei].rotation.z = s * browFurrow;
-        eyebrows[ei].position.y = 0.186 - combatFocus * 0.005;
+        slitPupils[ei].scale.x = pupilScaleX;
+        // Spherical rotation around eyeball center wraps eyelid naturally over cornea
+        eyelidTopPivots[ei].rotation.x = -0.32 + face.topLidDrop * 1.05;
+        eyelidBotPivots[ei].rotation.x = 0.24 - face.botLidLift * 0.55;
+        eyebrows[ei].rotation.z = s * (-0.08 - face.browFurrow * 0.22 + face.browRaise * 0.14);
+        eyebrows[ei].position.y = 0.187 - face.browFurrow * 0.004 + face.browRaise * 0.006;
       }
 
-      const speech = evaluateLipSpeech(animClock, isTalking, 0.3);
       const targetJaw =
         isTalking
-          ? speech.jawOpen * 0.24
-          : attackHeavy && attackPhase === 'active'
-            ? 0.2
-            : hurtFlash
-              ? 0.25
-              : Math.max(0, breath * 0.02);
+          ? face.jawOpen * 0.24
+          : face.jawOpen * 0.22 + Math.max(0, breath * 0.02);
       smoothJawOpen = expDamp(smoothJawOpen, targetJaw, 18, dt);
       jawGroup.rotation.x = smoothJawOpen;
-      lipUpper.position.y = 0.096 + speech.lipSpread * 0.003;
+      lipUpper.position.y = face.lipSpread * 0.0025;
+      lipUpper.scale.x = 1 + face.lipSpread * 0.1 - face.lipPucker * 0.12;
+      lipLower.scale.x = 1 + face.lipSpread * 0.12 - face.lipPucker * 0.1;
+      commissureL.position.set(-0.022 - face.lipSpread * 0.002, 0.091 + face.lipCornerPull * 0.004, 0.101 - face.lipCornerPull * 0.002);
+      commissureR.position.set(0.022 + face.lipSpread * 0.002, 0.091 + face.lipCornerPull * 0.004, 0.101 - face.lipCornerPull * 0.002);
 
       ponytailGroup.rotation.x =
-        (isMoving ? 0.22 + bio.runBlend * 0.18 + Math.abs(stride) * 0.16 : 0.06) + Math.sin(t * 1.9) * 0.06;
+        (isMoving ? 0.22 + bio.runBlend * 0.18 + Math.abs(stride) * 0.16 : 0.06) +
+        smoothFlight * 0.42 +
+        Math.sin(t * 1.9) * 0.06;
       ponytailGroup.rotation.z =
         (isMoving ? Math.sin(gaitPhase) * 0.08 : Math.sin(t * 1.2) * 0.04) - smoothHeadYaw * 0.15 - smoothBank * 0.5;
+      ponytailTipGroup.rotation.x =
+        (isMoving ? 0.14 + bio.runBlend * 0.22 + Math.cos(gaitPhase * 2) * 0.1 : 0.04) +
+        smoothFlight * 0.34 +
+        Math.sin(t * 2.4 - 0.65) * 0.08;
+      ponytailTipGroup.rotation.z =
+        (isMoving ? Math.cos(gaitPhase) * 0.1 : Math.sin(t * 1.5 - 0.8) * 0.05) - smoothBank * 0.45;
+      steelBack.grp.rotation.x = isMoving ? bio.runBlend * 0.06 + Math.abs(stride) * 0.03 : 0;
+      silverBack.grp.rotation.x = isMoving ? bio.runBlend * 0.06 + Math.abs(stride) * 0.03 : 0;
 
       waistLantern.rotation.z = (isMoving ? Math.sin(gaitPhase) * 0.18 : Math.sin(t * 1.3) * 0.07) + 0.09 - smoothBank * 0.4;
       waistLantern.rotation.x = isMoving ? 0.16 : 0.03;
       const lanternPulse = 1 + Math.sin(t * 5.8) * 0.14 + Math.cos(t * 9.3) * 0.08;
       const lanternBase = tod === 'night' ? 2.5 : tod === 'dusk' ? 1.85 : 1.05;
       waistLanternMat.emissiveIntensity = lanternBase * lanternPulse;
-      heroTorchLight.intensity = isSoftwareGl ? 0 : (tod === 'night' ? 1.55 : tod === 'dusk' ? 1.05 : 0.45) * lanternPulse;
+      lanternHaloMat.opacity = (tod === 'night' ? 0.34 : tod === 'dusk' ? 0.26 : 0.16) * lanternPulse;
+      lanternHalo.scale.setScalar(0.95 + lanternPulse * 0.08);
+      if (heroTorchLight) {
+        heroTorchLight.intensity = (tod === 'night' ? 1.55 : tod === 'dusk' ? 1.05 : 0.45) * lanternPulse;
+      }
+      if (drawnSwordGroup.visible) {
+        const runePulse = 1.0 + Math.sin(t * 2.8) * 0.22 + (senseActive ? 0.65 : 0);
+        bladeRuneMat.emissiveIntensity = (currentBlade === 'silver' ? 1.35 : 0.85) * runePulse;
+        drawnSwordGroup.rotation.z = attackPhase === 'idle' ? Math.sin(t * 1.1) * 0.025 : 0;
+      }
 
-      // Full 3-Joint Leg Kinematics (Hip + Knee + Ankle Heel-to-Toe Roll)
+      // Full 4-Joint Leg Kinematics (Hip -> Knee -> Ankle -> Forefoot/Toe Roll + Swim/Flight)
       const crouchFactor = Math.max(0, (1 - squashY) * 3.2);
       smoothKneeSquat = expDamp(smoothKneeSquat, crouchFactor, 18, dt);
-      const airTuck = !isGrounded ? 0.45 : 0;
-      const hipArc = 0.44 + Math.min(0.24, bio.runBlend * 0.22);
+      const airTuck = smoothFlight * (vy > 0 ? 0.52 : 0.34);
+      const swimKick = fullBio.swimKick * 0.42;
+      const hipArc = (0.44 + Math.min(0.24, bio.runBlend * 0.22)) * (1 - smoothSwim * 0.25);
 
-      leftLeg.rotation.x = stride * hipArc - smoothKneeSquat * 0.42 - airTuck * 0.5;
-      rightLeg.rotation.x = -stride * hipArc - smoothKneeSquat * 0.42 + airTuck * 0.25;
-      kneeJoints[0].rotation.x = Math.max(0, -stride * (0.58 + bio.runBlend * 0.25)) + smoothKneeSquat * 0.85 + airTuck * 0.85;
-      kneeJoints[1].rotation.x = Math.max(0, stride * (0.58 + bio.runBlend * 0.25)) + smoothKneeSquat * 0.85 + airTuck * 0.45;
+      leftLeg.rotation.x = stride * hipArc - smoothKneeSquat * 0.42 - airTuck * 0.58 - smoothSwim * 0.28 + swimKick;
+      rightLeg.rotation.x = -stride * hipArc - smoothKneeSquat * 0.42 + airTuck * 0.22 - smoothSwim * 0.28 - swimKick;
+      kneeJoints[0].rotation.x =
+        Math.max(0, -stride * (0.58 + bio.runBlend * 0.25)) + smoothKneeSquat * 0.85 + airTuck * 0.92 + smoothSwim * 0.45;
+      kneeJoints[1].rotation.x =
+        Math.max(0, stride * (0.58 + bio.runBlend * 0.25)) + smoothKneeSquat * 0.85 + airTuck * 0.48 + smoothSwim * 0.45;
       ankleJoints[0].rotation.x = !isGrounded ? 0.28 : isMoving ? -bio.anklePush - Math.max(0, -stride) * 0.14 : -smoothKneeSquat * 0.22;
       ankleJoints[1].rotation.x = !isGrounded ? 0.15 : isMoving ? bio.anklePush - Math.max(0, stride) * 0.14 : -smoothKneeSquat * 0.22;
+      toeJoints[0].rotation.x = fullBio.toeBendL;
+      toeJoints[1].rotation.x = fullBio.toeBendR;
 
       svarogGroup.visible = currentStance === 'svarog' || castingSign === 'svarog';
-      svarogLight.intensity = svarogGroup.visible ? 4.8 : 0;
 
-      let targetChestTwist = bio.chestTwist;
+      let targetChestTwist = fullBio.chestYaw;
       let swordGripSqueeze = bladeDrawn || currentStance !== 'idle' ? 0.96 : 0.34;
-      let leftHandMode: 'calm' | 'svarog' | 'sign' | 'campfire' = 'calm';
+      let leftHandMode: 'calm' | 'svarog' | 'sign' | 'campfire' | 'swim' | 'glide' = 'calm';
 
       if (activeAbility === 'whirlwind') {
         bodyPivot.rotation.y = abilityProgress * Math.PI * 4.0;
         rightArm.rotation.x = -0.35;
         rightArm.rotation.z = 1.48;
         elbowJoints[1].rotation.x = -0.15;
+        handJoints[1].rotation.y = 0.25;
         leftArm.rotation.x = -0.4;
         leftArm.rotation.z = -1.15;
         elbowJoints[0].rotation.x = -0.35;
@@ -1629,19 +2020,21 @@ export function createHeroVisual(
         rightArm.rotation.x = -1.52;
         rightArm.rotation.z = 0.08;
         elbowJoints[1].rotation.x = -0.08;
-        handJoints[1].rotation.y = 0.24;
+        handJoints[1].rotation.y = 0.28;
         leftArm.rotation.x = 0.35;
         leftArm.rotation.z = -0.55;
         elbowJoints[0].rotation.x = -0.45;
         swordGripSqueeze = 1.15;
       } else if (activeAbility === 'perun' || activeAbility === 'nav_ritual') {
-        targetChestTwist = 0;
-        leftArm.rotation.x = -1.85;
-        leftArm.rotation.z = -0.35;
-        elbowJoints[0].rotation.x = -0.25;
-        rightArm.rotation.x = activeAbility === 'nav_ritual' ? -1.7 : -0.45;
-        rightArm.rotation.z = 0.55;
-        elbowJoints[1].rotation.x = -0.3;
+        targetChestTwist = -0.18;
+        const aimRecoil = Math.sin(abilityProgress * Math.PI) * 0.14;
+        leftArm.rotation.x = -1.72 + aimRecoil;
+        leftArm.rotation.z = -0.24;
+        elbowJoints[0].rotation.x = -0.16;
+        handJoints[0].rotation.x = -0.38;
+        rightArm.rotation.x = activeAbility === 'nav_ritual' ? -1.65 : -0.52;
+        rightArm.rotation.z = 0.48;
+        elbowJoints[1].rotation.x = -0.32;
         leftHandMode = 'sign';
       } else if (attackPhase !== 'idle') {
         const signDir = comboIndex % 2 === 0 ? 1 : -1;
@@ -1650,32 +2043,36 @@ export function createHeroVisual(
           rightArm.rotation.x = -1.62;
           rightArm.rotation.z = attackHeavy ? 0.92 : 0.72 * signDir;
           elbowJoints[1].rotation.x = -0.78;
-          handJoints[1].rotation.z = 0.22 * signDir;
+          handJoints[1].rotation.z = fullBio.wristTwistR;
+          handJoints[1].rotation.y = -0.18 * signDir;
           targetChestTwist = -0.35 * signDir;
           swordGripSqueeze = 1.12;
         } else if (attackPhase === 'active') {
           rightArm.rotation.x = -0.52;
           rightArm.rotation.z = -0.82 * signDir;
           elbowJoints[1].rotation.x = -0.22;
-          handJoints[1].rotation.z = -0.28 * signDir;
+          handJoints[1].rotation.z = fullBio.wristTwistR;
+          handJoints[1].rotation.y = 0.26 * signDir;
           targetChestTwist = 0.42 * signDir;
           swordGripSqueeze = 1.18;
         } else {
           rightArm.rotation.x = -0.35;
           rightArm.rotation.z = -0.38 * signDir;
           elbowJoints[1].rotation.x = -0.45;
-          handJoints[1].rotation.z = 0;
+          handJoints[1].rotation.z = fullBio.wristTwistR;
+          handJoints[1].rotation.y = 0;
           targetChestTwist *= 0.6;
         }
-        leftArm.rotation.x = -0.45;
-        leftArm.rotation.z = -0.35;
-        elbowJoints[0].rotation.x = -0.65;
+        leftArm.rotation.x = -0.48;
+        leftArm.rotation.z = -0.36;
+        elbowJoints[0].rotation.x = -0.68;
       } else if (castingSign === 'svarog' || currentStance === 'svarog') {
         bodyPivot.rotation.y = 0;
         targetChestTwist = -0.14;
         leftArm.rotation.x = -1.48 + Math.sin(t * 4) * 0.03;
         leftArm.rotation.z = -0.12;
         elbowJoints[0].rotation.x = -0.18;
+        handJoints[0].rotation.x = -0.24;
         rightArm.rotation.x = 0.42;
         rightArm.rotation.z = 0.36;
         elbowJoints[1].rotation.x = -0.42;
@@ -1689,6 +2086,7 @@ export function createHeroVisual(
         leftArm.rotation.x = -1.25;
         leftArm.rotation.z = -0.42;
         elbowJoints[0].rotation.x = -0.45;
+        handJoints[0].rotation.x = -0.22;
         rightArm.rotation.x = -0.42;
         rightArm.rotation.z = 0.62;
         elbowJoints[1].rotation.x = -0.55;
@@ -1699,10 +2097,32 @@ export function createHeroVisual(
         rightArm.rotation.x = -0.34;
         rightArm.rotation.z = 0.72;
         elbowJoints[1].rotation.x = -0.52;
+        handJoints[1].rotation.y = 0.14;
         leftArm.rotation.x = -0.46;
         leftArm.rotation.z = -0.25;
         elbowJoints[0].rotation.x = -0.72;
         swordGripSqueeze = 1.05;
+      } else if (!isGrounded) {
+        // Aerial jump/flight wing-spread poise
+        bodyPivot.rotation.y = 0;
+        leftArm.rotation.x = -0.52;
+        leftArm.rotation.z = -0.48 - fullBio.flightWingSpread * 0.45;
+        elbowJoints[0].rotation.x = -0.44;
+        rightArm.rotation.x = bladeDrawn ? -0.48 : -0.42;
+        rightArm.rotation.z = 0.48 + fullBio.flightWingSpread * 0.42;
+        elbowJoints[1].rotation.x = -0.42;
+        leftHandMode = 'glide';
+      } else if (smoothSwim > 0.35 && isMoving && !bladeDrawn) {
+        // Deep creek wading / breaststroke arm-sweep choreography
+        bodyPivot.rotation.y = 0;
+        const sweep = (fullBio.swimStroke * 0.5 + 0.5);
+        leftArm.rotation.x = -0.95 + sweep * 0.55;
+        leftArm.rotation.z = -0.25 - sweep * 0.62;
+        elbowJoints[0].rotation.x = -0.45 - (1 - sweep) * 0.35;
+        rightArm.rotation.x = -0.95 + sweep * 0.55;
+        rightArm.rotation.z = 0.25 + sweep * 0.62;
+        elbowJoints[1].rotation.x = -0.45 - (1 - sweep) * 0.35;
+        leftHandMode = 'swim';
       } else if (nearCampfire && !isMoving && isGrounded && !bladeDrawn) {
         bodyPivot.rotation.y = 0;
         targetChestTwist = 0;
@@ -1719,14 +2139,15 @@ export function createHeroVisual(
         const armSwingAmp = 0.36 + Math.min(0.28, bio.runBlend * 0.26);
         bodyPivot.rotation.y = 0;
         leftArm.rotation.x = -stride * armSwingAmp + (isMoving ? 0 : breath * 0.025 + gripAdjust * 0.4);
-        leftArm.rotation.z = -0.08 - (isMoving ? 0 : Math.abs(breath) * 0.02);
+        leftArm.rotation.z = -0.08 - (isMoving ? 0 : Math.abs(breath) * 0.02) - smoothSwim * 0.22;
         elbowJoints[0].rotation.x = isMoving ? -0.28 - bio.runBlend * 0.36 : -0.24 - Math.sin(t * 0.9) * 0.04;
+        handJoints[0].rotation.x = 0;
         handJoints[0].rotation.z = isMoving ? 0 : Math.sin(t * 0.8) * 0.05;
 
         rightArm.rotation.x = bladeDrawn
           ? -0.36 + stride * (0.2 + bio.runBlend * 0.14) + gripAdjust
           : stride * armSwingAmp + (isMoving ? 0 : breath * 0.025);
-        rightArm.rotation.z = bladeDrawn ? 0.36 : 0.08 + (isMoving ? 0 : Math.abs(breath) * 0.02);
+        rightArm.rotation.z = (bladeDrawn ? 0.36 : 0.08 + (isMoving ? 0 : Math.abs(breath) * 0.02)) + smoothSwim * 0.22;
         elbowJoints[1].rotation.x = bladeDrawn
           ? -0.46 - gripAdjust * 0.6
           : isMoving
@@ -1737,61 +2158,92 @@ export function createHeroVisual(
       }
 
       smoothChestTwist = expDamp(smoothChestTwist, targetChestTwist, 14, dt);
-      upperBodyGroup.rotation.y = smoothChestTwist;
+      chestGroup.rotation.y = smoothChestTwist;
 
-      // 2-Phalanx Finger & Thumb Choreography (Both Hands)
+      // 3-Phalanx Finger & 2-Joint Thumb Choreography (Both Hands, Smoothed Transitions)
+      smoothSwordGrip = expDamp(smoothSwordGrip, swordGripSqueeze, 20, dt);
+      const targetLeftSign = leftHandMode === 'svarog' || leftHandMode === 'sign' ? 1 : 0;
+      smoothLeftSignBlend = expDamp(smoothLeftSignBlend, targetLeftSign, 18, dt);
+
       const leftMeta = handsMeta[0];
       const rightMeta = handsMeta[1];
       for (let f = 0; f < 4; f++) {
-        // Right hand: weapon grip vs natural relaxed curl
         const rCascade = f * 0.07;
-        const rProx = swordGripSqueeze + rCascade + (bladeDrawn ? 0 : Math.sin(t * 1.1 + f * 0.5) * 0.06);
-        const rDist = rProx * 0.86;
+        const rProx = smoothSwordGrip + rCascade + (bladeDrawn ? 0 : Math.sin(t * 1.1 + f * 0.5) * 0.06);
+        const rMid = rProx * 0.84;
+        const rDist = rProx * 0.68;
         rightMeta.fingerProx[f].rotation.x = rProx;
+        rightMeta.fingerMid[f].rotation.x = rMid;
         rightMeta.fingerDist[f].rotation.x = rDist;
         rightMeta.fingerProx[f].rotation.z = bladeDrawn ? 0 : (f - 1.5) * 0.03;
 
-        // Left hand: occult Svarog/Sign splay, campfire warming flex, or relaxed idle cascade
-        let lProx = 0.32 + f * 0.08 + Math.sin(t * 1.2 + f * 0.45) * 0.07;
-        let lSplay = (f - 1.5) * 0.035;
-        if (leftHandMode === 'svarog' || leftHandMode === 'sign') {
-          lProx = -0.14 + Math.sin(t * 3.6 + f * 0.75) * 0.24;
-          lSplay = (f - 1.5) * 0.14;
+        let lBaseProx = 0.32 + f * 0.08 + Math.sin(t * 1.2 + f * 0.45) * 0.07;
+        let lBaseSplay = (f - 1.5) * 0.035;
+        if (leftHandMode === 'swim' || leftHandMode === 'glide') {
+          lBaseProx = 0.12 + f * 0.03;
+          lBaseSplay = (f - 1.5) * 0.05;
         } else if (leftHandMode === 'campfire') {
-          lProx = 0.18 + Math.sin(t * 1.8 + f * 0.55) * 0.15;
-          lSplay = (f - 1.5) * 0.08;
+          lBaseProx = 0.18 + Math.sin(t * 1.8 + f * 0.55) * 0.15;
+          lBaseSplay = (f - 1.5) * 0.08;
         }
+        const lSignProx = f === 0 ? fullBio.rangedTriggerCurl : -0.14 + Math.sin(t * 3.6 + f * 0.75) * 0.24;
+        const lSignSplay = (f - 1.5) * 0.14;
+        const lProx = lBaseProx + (lSignProx - lBaseProx) * smoothLeftSignBlend;
+        const lSplay = lBaseSplay + (lSignSplay - lBaseSplay) * smoothLeftSignBlend;
         leftMeta.fingerProx[f].rotation.x = lProx;
-        leftMeta.fingerDist[f].rotation.x = Math.max(0.05, lProx * 0.82);
+        leftMeta.fingerMid[f].rotation.x = Math.max(0.04, lProx * 0.82);
+        leftMeta.fingerDist[f].rotation.x = Math.max(0.04, lProx * 0.66);
         leftMeta.fingerProx[f].rotation.z = lSplay;
       }
-      rightMeta.thumbJoint.rotation.x = bladeDrawn || currentStance !== 'idle' ? 0.85 : 0.42;
-      rightMeta.thumbJoint.rotation.z = bladeDrawn || currentStance !== 'idle' ? -0.58 : -0.26;
-      leftMeta.thumbJoint.rotation.x = leftHandMode === 'svarog' || leftHandMode === 'sign' ? 0.25 : 0.45;
-      leftMeta.thumbJoint.rotation.z = leftHandMode === 'svarog' || leftHandMode === 'sign' ? 0.46 : 0.25;
+      const rGripNorm = Math.min(1, Math.max(0, (smoothSwordGrip - 0.34) / 0.65));
+      rightMeta.thumbJoint.rotation.x = 0.42 + (0.85 - 0.42) * rGripNorm;
+      rightMeta.thumbJoint.rotation.z = -0.26 + (-0.58 + 0.26) * rGripNorm;
+      rightMeta.thumbDist.rotation.x = 0.24 + (0.62 - 0.24) * rGripNorm;
+
+      leftMeta.thumbJoint.rotation.x = 0.45 + (0.25 - 0.45) * smoothLeftSignBlend;
+      leftMeta.thumbJoint.rotation.z = 0.25 + (0.46 - 0.25) * smoothLeftSignBlend;
+      leftMeta.thumbDist.rotation.x = 0.35 + (0.15 - 0.35) * smoothLeftSignBlend;
 
       cloakFrameCounter++;
-      const windAmp = isDashing ? 0.12 : isMoving ? 0.055 + bio.runBlend * 0.04 : 0.032;
-      const windSpeed = isDashing ? 8.5 : isMoving ? 4.4 + bio.runBlend * 1.8 : 2.1;
-      const billowBack = isDashing ? 0.45 : isMoving ? 0.16 + bio.runBlend * 0.14 : 0.03;
-      if (cloakFrameCounter % (isSoftwareGl ? 3 : 1) === 0) {
-        const arr = cPos.array as Float32Array;
-        for (let i = 0; i < cPos.count; i++) {
-          const rx = cloakRestPositions[i * 3];
-          const ry = cloakRestPositions[i * 3 + 1];
-          const rz = cloakRestPositions[i * 3 + 2];
-          const u = Math.max(0, (0.61 - ry) / 1.22);
-          const wave = Math.sin(t * windSpeed - u * 4.5 + rx * 3.8) * windAmp * u * u;
-          const swayX = Math.cos(t * (windSpeed * 0.55) + u * 2.2) * (windAmp * 0.6) * u - smoothBank * 0.28 * u;
-          arr[i * 3] = rx + swayX;
-          arr[i * 3 + 2] = rz - billowBack * u * u + wave;
-        }
+      if (cloakFrameCounter % (isSoftwareGl ? 2 : 1) === 0) {
+        const simDt = isSoftwareGl ? Math.min(0.04, dt * 2) : Math.min(0.035, dt);
+        const swingImp =
+          attackPhase === 'active'
+            ? (comboIndex % 2 === 0 ? 1 : -1) * (attackHeavy ? 1.35 : 0.95)
+            : activeAbility === 'whirlwind'
+              ? 1.45
+              : 0;
+        _cloakIn.dt = simDt;
+        _cloakIn.elapsed = animClock;
+        _cloakIn.moveSpeed = moveSpeed;
+        _cloakIn.walkSpeed = walkSpeed;
+        _cloakIn.runBlend = bio.runBlend;
+        _cloakIn.isDashing = isDashing;
+        _cloakIn.isGrounded = isGrounded;
+        _cloakIn.vy = vy;
+        _cloakIn.waterDepth = waterDepth;
+        _cloakIn.turnRate = smoothTurnRate;
+        _cloakIn.leanAngle = smoothLean;
+        _cloakIn.windScale = tod === 'night' ? 1.42 : tod === 'dusk' ? 1.24 : 1.0;
+        _cloakIn.swingImpulse = swingImp;
+        _cloakIn.gustPhase = animClock * 0.85;
+        cloakSim.step(_cloakIn, cPos.array as Float32Array);
         cPos.needsUpdate = true;
+        if (!isSoftwareGl && cloakFrameCounter % 2 === 0) {
+          cloakGeo.computeVertexNormals();
+        }
       }
-      cloak.rotation.x = smoothLean * 0.38 + (isMoving ? 0.14 : 0.03);
+      cloak.rotation.x = smoothLean * 0.22 + smoothFlight * 0.1 + smoothSwim * 0.14;
+      medallion.rotation.z = smoothBank * 0.45 + Math.sin(t * 2.1) * 0.04;
 
-      medallionMat.emissive.setHex(hurtFlash ? 0xff3b3b : nearCampfire ? 0xf2b44c : 0x76c2dc);
-      medallionMat.emissiveIntensity = hurtFlash ? 3.2 : 1.25 + Math.sin(t * 2.6) * 0.25;
+      const medallionMode = hurtFlash ? 1 : nearCampfire ? 2 : 0;
+      if (medallionMode !== lastMedallionMode) {
+        lastMedallionMode = medallionMode;
+        medallionMat.emissive.setHex(
+          medallionMode === 1 ? 0xff3b3b : medallionMode === 2 ? 0xf2b44c : 0x76c2dc,
+        );
+      }
+      medallionMat.emissiveIntensity = hurtFlash ? 3.2 : (senseActive ? 2.15 : 1.25) + Math.sin(t * 2.6) * 0.25;
     },
     dispose() {
       for (const g of geometries) g.dispose();

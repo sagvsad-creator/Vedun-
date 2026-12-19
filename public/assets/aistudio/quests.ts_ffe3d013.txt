@@ -1,0 +1,85 @@
+export type TruthStatus = 'verified' | 'halftruth' | 'false';
+
+export interface ContractQuest {
+  id: string;
+  title: string;
+  source: 'notice_board' | 'npc_miroslav' | 'npc_zorjana' | 'clue_discovery' | 'echo';
+  biome: 'outskirts' | 'deep_woods' | 'kurgan_bog';
+  beast: 'ghoul' | 'wolf_pack' | 'vodyanik' | 'mavka' | 'perina_bird' | 'fox_law';
+  traceMaterial: 'dough' | 'feathers' | 'wax' | 'ash';
+  routePoints: Array<{ x: number; z: number; checked: boolean }>;
+  lair: { x: number; z: number };
+  rewardSilver: number;
+  taleClueId: string;
+  state: 'active' | 'mutated' | 'completed' | 'failed_closed';
+}
+
+export class QuestGenerator {
+  private seed: number;
+
+  constructor(seed = 1337) {
+    this.seed = seed >>> 0;
+  }
+
+  private nextRand(): number {
+    this.seed = (this.seed + 0x6d2b79f5) >>> 0;
+    let t = Math.imul(this.seed ^ (this.seed >>> 15), 1 | this.seed);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  }
+
+  public generateContract(
+    hubPos: { x: number; z: number },
+    source: ContractQuest['source'],
+    priorEchoClueId?: string
+  ): ContractQuest {
+    const biomes: ContractQuest['biome'][] = ['outskirts', 'deep_woods', 'kurgan_bog'];
+    const beasts: ContractQuest['beast'][] = ['ghoul', 'wolf_pack', 'vodyanik', 'mavka', 'perina_bird', 'fox_law'];
+    const traces: ContractQuest['traceMaterial'][] = ['dough', 'feathers', 'wax', 'ash'];
+
+    const biome = biomes[Math.floor(this.nextRand() * biomes.length)];
+    const beast = beasts[Math.floor(this.nextRand() * beasts.length)];
+    const traceMaterial = traces[Math.floor(this.nextRand() * traces.length)];
+
+    const baseAngle = this.nextRand() * Math.PI * 2;
+    const dist = 180 + this.nextRand() * 220;
+    const lair = {
+      x: hubPos.x + Math.cos(baseAngle) * dist,
+      z: hubPos.z + Math.sin(baseAngle) * dist,
+    };
+
+    const routeCount = 2 + Math.floor(this.nextRand() * 2);
+    const routePoints = Array.from({ length: routeCount }, (_, i) => {
+      const ratio = (i + 1) / (routeCount + 1);
+      const jitter = (this.nextRand() - 0.5) * 35;
+      return {
+        x: hubPos.x + (lair.x - hubPos.x) * ratio + jitter,
+        z: hubPos.z + (lair.z - hubPos.z) * ratio - jitter,
+        checked: false,
+      };
+    });
+
+    return {
+      id: `cnt_${Math.floor(this.nextRand() * 1e6)}`,
+      title: `Охота: ${beast} (${traceMaterial})`,
+      source,
+      biome,
+      beast,
+      traceMaterial,
+      routePoints,
+      lair,
+      rewardSilver: 45 + Math.floor(this.nextRand() * 55),
+      taleClueId: priorEchoClueId ?? `clue_${biome}_${beast}`,
+      state: 'active',
+    };
+  }
+
+  public mutateOnFailure(contract: ContractQuest): ContractQuest {
+    return {
+      ...contract,
+      state: 'mutated',
+      rewardSilver: Math.round(contract.rewardSilver * 1.35),
+      routePoints: contract.routePoints.slice(0, Math.max(1, contract.routePoints.length - 1)),
+    };
+  }
+}

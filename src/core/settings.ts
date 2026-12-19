@@ -22,7 +22,9 @@ export type BindableAction =
   | 'spell_perun'
   | 'spell_nav'
   | 'alchemy'
+  | 'notebook'
   | 'cycle_tod'
+  | 'camera_reset'
   | 'pause';
 
 export type TouchMode = 'auto' | 'on' | 'off';
@@ -61,7 +63,7 @@ export const DEFAULT_KEYBINDS: KeybindMap = {
   move_back: { primary: 'KeyS', secondary: 'ArrowDown' },
   move_left: { primary: 'KeyA', secondary: 'ArrowLeft' },
   move_right: { primary: 'KeyD', secondary: 'ArrowRight' },
-  jump: { primary: 'Mouse2', secondary: 'Space' },
+  jump: { primary: 'Space' },
   dash: { primary: 'ShiftLeft', secondary: 'ShiftRight' },
   attack_light: { primary: 'Mouse0', secondary: 'KeyJ' },
   attack_heavy: { primary: 'KeyF', secondary: 'Mouse1' },
@@ -77,7 +79,9 @@ export const DEFAULT_KEYBINDS: KeybindMap = {
   spell_perun: { primary: 'Digit7' },
   spell_nav: { primary: 'Digit8' },
   alchemy: { primary: 'KeyB' },
-  cycle_tod: { primary: 'KeyT' },
+  notebook: { primary: 'KeyT', secondary: 'KeyN' },
+  cycle_tod: { primary: 'KeyY' },
+  camera_reset: { primary: 'KeyZ', secondary: 'Backquote' },
   pause: { primary: 'Escape', secondary: 'KeyP' },
 };
 
@@ -161,11 +165,17 @@ export function migrateSettings(raw: unknown): GameSettings {
       if (pair && typeof pair === 'object') {
         const p = pair as Record<string, unknown>;
         if (typeof p.primary === 'string' && p.primary.length > 0) {
+          if (act === 'jump' && p.primary === 'Mouse2') {
+            keybinds[act].primary = typeof p.secondary === 'string' && p.secondary.length > 0 ? p.secondary : 'Space';
+            continue;
+          }
           keybinds[act].primary = p.primary;
         }
         if (typeof p.secondary === 'string') {
           if (p.secondary.length > 0) {
-            keybinds[act].secondary = p.secondary;
+            if (!(act === 'jump' && p.secondary === 'Mouse2')) {
+              keybinds[act].secondary = p.secondary;
+            }
           } else {
             delete keybinds[act].secondary;
           }

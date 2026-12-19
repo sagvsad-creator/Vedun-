@@ -11,7 +11,7 @@ import {
   Volume2,
   VolumeX,
 } from 'lucide-react';
-import { type CSSProperties, type MutableRefObject, useEffect, useRef, useState } from 'react';
+import { type CSSProperties, type MutableRefObject, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   getTrackDisplaySituation,
   getTrackDisplayTitle,
@@ -31,7 +31,6 @@ import {
   getT,
   isRtlLanguage,
   LANGUAGE_OPTIONS,
-  type LanguageCode,
 } from '../core/i18n';
 import { InputHub } from '../core/input';
 import { parseSeedFromSearch } from '../core/rng';
@@ -42,6 +41,8 @@ import { useDeviceType } from '../hooks/useDeviceType';
 import { useInputMode } from '../hooks/useInputMode';
 import { shouldRenderMobileHud, useMediaQuery } from '../hooks/useMediaQuery';
 import { createBestiaryState, getBestiarySnapshot } from '../systems/bestiary';
+import { evaluateWorldChronicle } from '../systems/echoAndDensity';
+import { createInitialNotebook, getRightnessTitle, getTradePriceMultiplier } from '../systems/notebook';
 import { evaluateQuestGraph } from '../systems/questGraph';
 import {
   type CameraPreset,
@@ -49,9 +50,11 @@ import {
   mountHelloScene,
   type SceneSnapshot,
 } from '../view/helloScene';
+import type { LoadProgressEvent } from '../view/textureCache';
 import { BestiaryModal } from './BestiaryModal';
 import { DialogueOverlay } from './DialogueOverlay';
 import { HUD } from './HUD';
+import { NotebookModal } from './NotebookModal';
 import { SettingsModal } from './SettingsModal';
 
 function parseQuery(): { autostart: boolean; seed: number; tod: TodPhase; preset: CameraPreset } {
@@ -90,10 +93,18 @@ export function GameShell({ engineRef, isMobile: propIsMobile }: GameShellProps 
   const [langMenuOpen, setLangMenuOpen] = useState(false);
   const [alchemyOpen, setAlchemyOpen] = useState(false);
   const [bestiaryOpen, setBestiaryOpen] = useState(false);
-  const [miniPlayerExpanded, setMiniPlayerExpanded] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [swordLaunching, setSwordLaunching] = useState(false);
+  const [suspendedBattle, setSuspendedBattle] = useState(false);
+  const suspendedBattleRef = useRef(false);
+  suspendedBattleRef.current = suspendedBattle;
+  const [confirmRestartOpen, setConfirmRestartOpen] = useState(false);
   const launchTimerRef = useRef<number | null>(null);
+  const [loadProgress, setLoadProgress] = useState<{
+    pct: number;
+    stage: LoadProgressEvent['stage'];
+    done: boolean;
+  }>({ pct: 4, stage: 'textures', done: false });
   const [musicState, setMusicState] = useState<MusicCarouselState>({
     currentIndex: 0,
     isPlaying: false,
@@ -112,6 +123,7 @@ export function GameShell({ engineRef, isMobile: propIsMobile }: GameShellProps 
   const [hud, setHud] = useState<SceneSnapshot>(() => {
     const q = parseQuery();
     const save = loadSave();
+    const initNotebook = createInitialNotebook();
     return {
       mode: q.autostart ? 'playing' : 'title',
       outcome: 'none',
@@ -205,6 +217,30 @@ export function GameShell({ engineRef, isMobile: propIsMobile }: GameShellProps 
       movedDistance: 0,
       isSoftwareGl: false,
       bestiary: getBestiarySnapshot(createBestiaryState()),
+      notebook: initNotebook,
+      notebookOpen: false,
+      notebookToast: false,
+      rightnessTier: 'stranger',
+      rightnessLabel: getRightnessTitle(initNotebook, settings.language),
+      tradeMultiplier: getTradePriceMultiplier(initNotebook),
+      contractsBoard: [],
+      maturedEchoes: [],
+      dayCounter: save.dayCounter ?? 1,
+      folkloreDeck: save.folkloreDeck ?? 'slavic',
+      barrowDuelStage: save.barrowDuelStage ?? 0,
+      memoryPaid: Boolean(save.memoryPaid),
+      chronicle: evaluateWorldChronicle({
+        dayCounter: save.dayCounter ?? 1,
+        tod: q.tod,
+        echoQueue: [],
+        notebook: initNotebook,
+        act1KolobokOutcome: save.act1KolobokOutcome,
+        act2BrotherOutcome: save.act2BrotherOutcome,
+        act3Ending: save.act3Ending,
+        damDrained: save.damDrained,
+        barrowCleared: save.barrowCleared,
+        folkloreDeck: save.folkloreDeck ?? 'slavic',
+      }),
     };
   });
 
@@ -223,8 +259,16 @@ export function GameShell({ engineRef, isMobile: propIsMobile }: GameShellProps 
   }, []);
 
   useEffect(() => {
-    inputRef.current?.setModalSuspended(settingsOpen || alchemyOpen || bestiaryOpen);
-  }, [settingsOpen, alchemyOpen, bestiaryOpen]);
+    const modalBusy =
+      hud.mode !== 'playing' ||
+      settingsOpen ||
+      alchemyOpen ||
+      bestiaryOpen ||
+      confirmRestartOpen ||
+      Boolean(hud.activeDialogue);
+    inputRef.current?.setModalSuspended(settingsOpen || alchemyOpen || bestiaryOpen || confirmRestartOpen);
+    controllerRef.current?.setControlsActive(!modalBusy);
+  }, [hud.mode, settingsOpen, alchemyOpen, bestiaryOpen, confirmRestartOpen, hud.activeDialogue]);
 
   useEffect(() => {
     const engineInputMode =
@@ -327,6 +371,15 @@ export function GameShell({ engineRef, isMobile: propIsMobile }: GameShellProps 
           music.setPaused(snap.mode === 'paused');
         }
       },
+      onLoadProgress: (ev) => {
+        setLoadProgress((prev) => {
+          const done = ev.stage === 'ready' || ev.pct >= 100;
+          if (prev.pct === ev.pct && prev.stage === ev.stage && prev.done === done) {
+            return prev;
+          }
+          return { pct: ev.pct, stage: ev.stage, done };
+        });
+      },
     });
     controllerRef.current = controller;
     if (engineRef) {
@@ -348,7 +401,11 @@ export function GameShell({ engineRef, isMobile: propIsMobile }: GameShellProps 
       if ((e.code === 'Enter' || e.code === 'Space') && controller.getState().mode === 'title') {
         if (document.activeElement?.tagName === 'SELECT') return;
         e.preventDefault();
-        launchGameWithSwords();
+        if (suspendedBattleRef.current) {
+          handleContinueBattle();
+        } else {
+          launchGameWithSwords();
+        }
       }
     };
     window.addEventListener('keydown', onKeyDown);
@@ -384,14 +441,14 @@ export function GameShell({ engineRef, isMobile: propIsMobile }: GameShellProps 
     };
   }, []);
 
-  const updateSettings = (next: GameSettings) => {
+  const updateSettings = useCallback((next: GameSettings) => {
     setSettings(next);
     saveSettings(next);
     musicRef.current?.updateSettings(next.audio);
     controllerRef.current?.applySettings(next);
-  };
+  }, []);
 
-  const toggleFullscreen = async (e?: React.MouseEvent<HTMLButtonElement>) => {
+  const toggleFullscreen = useCallback(async (e?: React.MouseEvent<HTMLButtonElement>) => {
     e?.currentTarget.blur();
     soundRef.current?.unlock();
     soundRef.current?.playUiClick();
@@ -404,20 +461,28 @@ export function GameShell({ engineRef, isMobile: propIsMobile }: GameShellProps 
     } catch {
       // Safe no-op when embedded in restricted sandboxes
     }
-  };
+  }, []);
 
-  const toggleMute = (e: React.MouseEvent<HTMLButtonElement>) => {
-    e.currentTarget.blur();
-    soundRef.current?.unlock();
-    updateSettings({
-      ...settings,
-      audio: { ...settings.audio, muted: !settings.audio.muted },
-    });
-  };
+  const toggleMute = useCallback(
+    (e: React.MouseEvent<HTMLButtonElement>) => {
+      e.currentTarget.blur();
+      soundRef.current?.unlock();
+      updateSettings({
+        ...settings,
+        audio: { ...settings.audio, muted: !settings.audio.muted },
+      });
+    },
+    [settings, updateSettings],
+  );
 
   const launchGameWithSwords = (e?: React.MouseEvent<HTMLButtonElement>) => {
     e?.currentTarget.blur();
     if (swordLaunching) return;
+    if (suspendedBattleRef.current) {
+      soundRef.current?.playUiClick();
+      setConfirmRestartOpen(true);
+      return;
+    }
     soundRef.current?.unlock();
     soundRef.current?.playUiStartBreath();
     soundRef.current?.playSwing('silver', true);
@@ -426,13 +491,46 @@ export function GameShell({ engineRef, isMobile: propIsMobile }: GameShellProps 
     setSettingsOpen(false);
     setAlchemyOpen(false);
     setBestiaryOpen(false);
+    setConfirmRestartOpen(false);
     setSwordLaunching(true);
-    const delay = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ? 80 : 520;
+    const delay = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ? 80 : 360;
     launchTimerRef.current = window.setTimeout(() => {
       launchTimerRef.current = null;
       setSwordLaunching(false);
       controllerRef.current?.setMode('playing');
     }, delay);
+  };
+
+  const confirmRestartAndLaunch = () => {
+    setConfirmRestartOpen(false);
+    setSuspendedBattle(false);
+    suspendedBattleRef.current = false;
+    controllerRef.current?.resetHero();
+    soundRef.current?.unlock();
+    soundRef.current?.playUiStartBreath();
+    soundRef.current?.playSwing('silver', true);
+    musicRef.current?.unlockAndAutoStart();
+    setSwordLaunching(true);
+    const delay = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ? 80 : 360;
+    launchTimerRef.current = window.setTimeout(() => {
+      launchTimerRef.current = null;
+      setSwordLaunching(false);
+      controllerRef.current?.setMode('playing');
+    }, delay);
+  };
+
+  const handleContinueBattle = (e?: React.MouseEvent<HTMLButtonElement>) => {
+    e?.currentTarget.blur();
+    soundRef.current?.unlock();
+    soundRef.current?.playUiClick();
+    musicRef.current?.unlockAndAutoStart();
+    setLangMenuOpen(false);
+    setSettingsOpen(false);
+    setAlchemyOpen(false);
+    setBestiaryOpen(false);
+    setConfirmRestartOpen(false);
+    setSuspendedBattle(false);
+    controllerRef.current?.setMode('playing');
   };
 
   const handleStart = (e?: React.MouseEvent<HTMLButtonElement>) => {
@@ -443,6 +541,7 @@ export function GameShell({ engineRef, isMobile: propIsMobile }: GameShellProps 
     setSettingsOpen(false);
     setAlchemyOpen(false);
     setBestiaryOpen(false);
+    setSuspendedBattle(false);
     controllerRef.current?.setMode('playing');
   };
 
@@ -452,114 +551,210 @@ export function GameShell({ engineRef, isMobile: propIsMobile }: GameShellProps 
     setSettingsOpen(false);
     setAlchemyOpen(false);
     setBestiaryOpen(false);
+    setConfirmRestartOpen(false);
+    if (hud.mode === 'paused') {
+      // 1-click return to Main Menu preserving active battle state (hero HP, position, enemies, quests)
+      setSuspendedBattle(true);
+      controllerRef.current?.setMode('title');
+      return;
+    }
+    setSuspendedBattle(false);
     controllerRef.current?.resetHero();
     controllerRef.current?.setMode('title');
   };
 
-  const t = getT(settings.language);
+  const t = useMemo(() => getT(settings.language), [settings.language]);
   const rtl = isRtlLanguage(settings.language);
-  const todText = formatTodLabel(settings.language, hud.tod);
+  const todText = useMemo(() => formatTodLabel(settings.language, hud.tod), [settings.language, hud.tod]);
   const currentTrack = MUSIC_TRACKS[musicState.currentIndex] ?? MUSIC_TRACKS[0];
   const lowVitalityWarning = hud.mode === 'playing' && (hud.hp / Math.max(1, hud.maxHp) <= 0.34 || hud.navMark >= 75);
 
-  const MusicCarouselBar = (
-    <div
-      data-testid="music-carousel"
-      className="pointer-events-auto ui-parchment-surface ui-bark-cut flex items-center justify-between gap-2 px-3.5 py-2 text-xs"
-    >
-      <div className="flex min-w-0 items-center gap-2">
-        <Music className="h-3.5 w-3.5 shrink-0 text-[#c8a962]" />
-        <div className="min-w-0">
-          <div className="text-shadow-world truncate font-semibold text-[#dce6df]">
-            {getTrackDisplayTitle(currentTrack, settings.language)}
-          </div>
-          <div className="truncate text-[10px] text-[#8ea092]">
-            {t.musicCarouselLabel} · {getTrackDisplaySituation(currentTrack, settings.language)} ({musicState.currentIndex + 1}/{MUSIC_TRACKS.length})
+  const onSwitchBlade = useCallback(() => controllerRef.current?.switchBlade(), []);
+  const onSelectSign = useCallback((sign: Parameters<HelloSceneController['selectSign']>[0]) => {
+    controllerRef.current?.selectSign(sign);
+  }, []);
+  const onSelectAndCastSign = useCallback((sign: Parameters<HelloSceneController['selectSign']>[0]) => {
+    controllerRef.current?.selectSign(sign);
+    inputRef.current?.triggerVirtualAction('cast_sign', true);
+    window.setTimeout(() => inputRef.current?.triggerVirtualAction('cast_sign', false), 55);
+  }, []);
+  const onTriggerAbility = useCallback((ab: Parameters<HelloSceneController['triggerAbility']>[0]) => {
+    controllerRef.current?.triggerAbility(ab);
+  }, []);
+  const onLightAttack = useCallback(() => {
+    inputRef.current?.triggerVirtualAction('attack_light', true);
+    window.setTimeout(() => inputRef.current?.triggerVirtualAction('attack_light', false), 55);
+  }, []);
+  const onHeavyAttack = useCallback(() => {
+    inputRef.current?.triggerVirtualAction('attack_heavy', true);
+    window.setTimeout(() => inputRef.current?.triggerVirtualAction('attack_heavy', false), 55);
+  }, []);
+  const onDrinkSwallow = useCallback(() => {
+    controllerRef.current?.drinkSwallow();
+  }, []);
+  const onToggleAlchemy = useCallback(() => {
+    soundRef.current?.playParchmentOpen();
+    setAlchemyOpen((v) => !v);
+  }, []);
+  const onToggleBestiary = useCallback(() => {
+    soundRef.current?.playParchmentOpen();
+    setBestiaryOpen((v) => !v);
+  }, []);
+  const onToggleNotebook = useCallback(() => {
+    soundRef.current?.playParchmentOpen();
+    controllerRef.current?.toggleNotebook();
+  }, []);
+  const onCycleTod = useCallback(() => {
+    controllerRef.current?.cycleTod();
+  }, []);
+  const onPause = useCallback(() => {
+    soundRef.current?.playUiClick();
+    controllerRef.current?.setMode('paused');
+  }, []);
+  const onInteract = useCallback(() => {
+    controllerRef.current?.triggerInteract();
+  }, []);
+  const onResetCamera = useCallback(() => {
+    soundRef.current?.playUiClick();
+    controllerRef.current?.resetCamera();
+  }, []);
+  const onMusicPrev = useCallback(() => {
+    soundRef.current?.unlock();
+    soundRef.current?.playUiClick();
+    musicRef.current?.prev();
+  }, []);
+  const onMusicToggle = useCallback(() => {
+    soundRef.current?.unlock();
+    soundRef.current?.playUiClick();
+    musicRef.current?.togglePlay();
+  }, []);
+  const onMusicNext = useCallback(() => {
+    soundRef.current?.unlock();
+    soundRef.current?.playUiClick();
+    musicRef.current?.next();
+  }, []);
+  const onWheelToggle = useCallback((opening: boolean) => {
+    soundRef.current?.unlock();
+    soundRef.current?.playWheelOpen(opening);
+  }, []);
+  const onPlayClick = useCallback(() => {
+    soundRef.current?.unlock();
+    soundRef.current?.playUiClick();
+  }, []);
+  const onChangeFolkloreDeck = useCallback((deck: Parameters<HelloSceneController['setFolkloreDeck']>[0]) => {
+    controllerRef.current?.setFolkloreDeck(deck);
+  }, []);
+  const onCloseNotebook = useCallback(() => {
+    controllerRef.current?.toggleNotebook(false);
+  }, []);
+  const onCheckNotebookEntry = useCallback((id: string) => {
+    soundRef.current?.playUiClick();
+    controllerRef.current?.markNotebookEntryChecked(id);
+  }, []);
+  const onAcceptNotebookContract = useCallback((id: string) => {
+    soundRef.current?.playParchmentOpen();
+    controllerRef.current?.acceptProceduralContract(id);
+  }, []);
+  const onChooseDialogueOption = useCallback((idx: number) => {
+    controllerRef.current?.chooseDialogueOption(idx);
+  }, []);
+  const onCloseDialogue = useCallback(() => {
+    controllerRef.current?.closeDialogue();
+  }, []);
+  const onCloseBestiary = useCallback(() => setBestiaryOpen(false), []);
+
+  const MusicCarouselBar = useMemo(
+    () => (
+      <div
+        data-testid="music-carousel"
+        className="pointer-events-auto ui-parchment-surface ui-bark-cut flex items-center justify-between gap-2 px-3.5 py-2 text-xs"
+      >
+        <div className="flex min-w-0 items-center gap-2">
+          <Music className="h-3.5 w-3.5 shrink-0 text-[#c8a962]" />
+          <div className="min-w-0">
+            <div className="text-shadow-world truncate font-semibold text-[#dce6df]">
+              {getTrackDisplayTitle(currentTrack, settings.language)}
+            </div>
+            <div className="truncate text-[10px] text-[#8ea092]">
+              {t.musicCarouselLabel} · {getTrackDisplaySituation(currentTrack, settings.language)} ({musicState.currentIndex + 1}/{MUSIC_TRACKS.length})
+            </div>
           </div>
         </div>
+        <div className="flex shrink-0 items-center gap-1">
+          <button
+            type="button"
+            tabIndex={-1}
+            aria-label="Previous track"
+            onClick={onMusicPrev}
+            className="ui-jelly flex h-7 w-7 items-center justify-center rounded-full border border-[#c8a962]/30 bg-[#111815] text-[#dce6df] hover:border-[#e6c785] hover:text-[#e6c785]"
+          >
+            <SkipBack className="h-3.5 w-3.5" />
+          </button>
+          <button
+            type="button"
+            tabIndex={-1}
+            aria-label={musicState.isPlaying ? 'Pause music' : 'Play music'}
+            onClick={onMusicToggle}
+            className="ui-jelly flex h-7 w-7 items-center justify-center rounded-full border border-[#c8a962]/70 bg-[#231b10] text-[#f2b44c] hover:bg-[#c8a962] hover:text-[#0d1210]"
+          >
+            {musicState.isPlaying ? <Pause className="h-3.5 w-3.5" /> : <Play className="h-3.5 w-3.5" />}
+          </button>
+          <button
+            type="button"
+            tabIndex={-1}
+            aria-label="Next track"
+            onClick={onMusicNext}
+            className="ui-jelly flex h-7 w-7 items-center justify-center rounded-full border border-[#c8a962]/30 bg-[#111815] text-[#dce6df] hover:border-[#e6c785] hover:text-[#e6c785]"
+          >
+            <SkipForward className="h-3.5 w-3.5" />
+          </button>
+        </div>
       </div>
-      <div className="flex shrink-0 items-center gap-1">
-        <button
-          type="button"
-          tabIndex={-1}
-          aria-label="Previous track"
-          onClick={() => {
-            soundRef.current?.unlock();
-            soundRef.current?.playUiClick();
-            musicRef.current?.prev();
-          }}
-          className="ui-jelly flex h-7 w-7 items-center justify-center rounded-full border border-[#c8a962]/30 bg-[#111815] text-[#dce6df] hover:border-[#e6c785] hover:text-[#e6c785]"
-        >
-          <SkipBack className="h-3.5 w-3.5" />
-        </button>
-        <button
-          type="button"
-          tabIndex={-1}
-          aria-label={musicState.isPlaying ? 'Pause music' : 'Play music'}
-          onClick={() => {
-            soundRef.current?.unlock();
-            soundRef.current?.playUiClick();
-            musicRef.current?.togglePlay();
-          }}
-          className="ui-jelly flex h-7 w-7 items-center justify-center rounded-full border border-[#c8a962]/70 bg-[#231b10] text-[#f2b44c] hover:bg-[#c8a962] hover:text-[#0d1210]"
-        >
-          {musicState.isPlaying ? <Pause className="h-3.5 w-3.5" /> : <Play className="h-3.5 w-3.5" />}
-        </button>
-        <button
-          type="button"
-          tabIndex={-1}
-          aria-label="Next track"
-          onClick={() => {
-            soundRef.current?.unlock();
-            soundRef.current?.playUiClick();
-            musicRef.current?.next();
-          }}
-          className="ui-jelly flex h-7 w-7 items-center justify-center rounded-full border border-[#c8a962]/30 bg-[#111815] text-[#dce6df] hover:border-[#e6c785] hover:text-[#e6c785]"
-        >
-          <SkipForward className="h-3.5 w-3.5" />
-        </button>
-      </div>
-    </div>
+    ),
+    [currentTrack, settings.language, t.musicCarouselLabel, musicState.currentIndex, musicState.isPlaying, onMusicPrev, onMusicToggle, onMusicNext],
   );
 
-  const UtilityTopRight = (
-    <div className="pointer-events-auto flex items-center gap-1">
-      <button
-        type="button"
-        tabIndex={-1}
-        aria-label={t.muteAudio}
-        title={t.muteAudio}
-        onClick={toggleMute}
-        className="flex h-7 w-7 items-center justify-center rounded-full bg-black/30 text-[#dce6df] opacity-55 transition-opacity hover:bg-black/60 hover:text-[#d8b76a] hover:opacity-100"
-      >
-        {settings.audio.muted ? <VolumeX className="h-3.5 w-3.5 text-[#e05552]" /> : <Volume2 className="h-3.5 w-3.5" />}
-      </button>
-      <button
-        type="button"
-        tabIndex={-1}
-        aria-label={isFullscreen ? t.exitFullscreen : t.fullscreen}
-        title={isFullscreen ? t.exitFullscreen : t.fullscreen}
-        onClick={toggleFullscreen}
-        className="hidden h-7 w-7 items-center justify-center rounded-full bg-black/30 text-[#dce6df] opacity-55 transition-opacity hover:bg-black/60 hover:text-[#d8b76a] hover:opacity-100 sm:flex"
-      >
-        {isFullscreen ? <Minimize2 className="h-3.5 w-3.5" /> : <Maximize2 className="h-3.5 w-3.5" />}
-      </button>
-      <button
-        type="button"
-        tabIndex={-1}
-        aria-label={t.settings}
-        title={t.settings}
-        onClick={(e) => {
-          e.currentTarget.blur();
-          soundRef.current?.unlock();
-          soundRef.current?.playParchmentOpen();
-          setSettingsOpen(true);
-        }}
-        className="flex h-7 w-7 items-center justify-center rounded-full bg-black/30 text-[#dce6df] opacity-55 transition-opacity hover:bg-black/60 hover:text-[#d8b76a] hover:opacity-100"
-      >
-        <Settings className="h-3.5 w-3.5" />
-      </button>
-    </div>
+  const UtilityTopRight = useMemo(
+    () => (
+      <div className="pointer-events-auto flex items-center gap-1">
+        <button
+          type="button"
+          tabIndex={-1}
+          aria-label={t.muteAudio}
+          title={t.muteAudio}
+          onClick={toggleMute}
+          className="flex h-7 w-7 items-center justify-center rounded-full bg-black/30 text-[#dce6df] opacity-55 transition-opacity hover:bg-black/60 hover:text-[#d8b76a] hover:opacity-100"
+        >
+          {settings.audio.muted ? <VolumeX className="h-3.5 w-3.5 text-[#e05552]" /> : <Volume2 className="h-3.5 w-3.5" />}
+        </button>
+        <button
+          type="button"
+          tabIndex={-1}
+          aria-label={isFullscreen ? t.exitFullscreen : t.fullscreen}
+          title={isFullscreen ? t.exitFullscreen : t.fullscreen}
+          onClick={toggleFullscreen}
+          className="hidden h-7 w-7 items-center justify-center rounded-full bg-black/30 text-[#dce6df] opacity-55 transition-opacity hover:bg-black/60 hover:text-[#d8b76a] hover:opacity-100 sm:flex"
+        >
+          {isFullscreen ? <Minimize2 className="h-3.5 w-3.5" /> : <Maximize2 className="h-3.5 w-3.5" />}
+        </button>
+        <button
+          type="button"
+          tabIndex={-1}
+          aria-label={t.settings}
+          title={t.settings}
+          onClick={(e) => {
+            e.currentTarget.blur();
+            soundRef.current?.unlock();
+            soundRef.current?.playParchmentOpen();
+            setSettingsOpen(true);
+          }}
+          className="flex h-7 w-7 items-center justify-center rounded-full bg-black/30 text-[#dce6df] opacity-55 transition-opacity hover:bg-black/60 hover:text-[#d8b76a] hover:opacity-100"
+        >
+          <Settings className="h-3.5 w-3.5" />
+        </button>
+      </div>
+    ),
+    [t.muteAudio, t.exitFullscreen, t.fullscreen, t.settings, settings.audio.muted, isFullscreen, toggleMute, toggleFullscreen],
   );
 
   return (
@@ -570,6 +765,31 @@ export function GameShell({ engineRef, isMobile: propIsMobile }: GameShellProps 
     >
       {/* Isolated WebGL viewport */}
       <div ref={mountRef} className="absolute inset-0 z-0 h-full w-full" />
+
+      {/* Real Engine Loading Progress Bar (Texture cache, KTX2, World, Shader Compile) */}
+      {!loadProgress.done && (
+        <div
+          data-testid="loading-progress"
+          role="progressbar"
+          aria-valuenow={loadProgress.pct}
+          aria-valuemin={0}
+          aria-valuemax={100}
+          className="pointer-events-none fixed bottom-4 left-1/2 z-25 w-[min(94vw,34rem)] -translate-x-1/2 border border-[#c8a962]/45 bg-[#0a0f0d]/92 px-3.5 py-2 shadow-lg"
+        >
+          <div className="flex items-center justify-between gap-3 text-[10px] tracking-[0.06em] text-[#dce6df] uppercase">
+            <span className="min-w-0 truncate text-[#e6c785]">
+              {t.loadingWorldLabel} · {t[`loadStage_${loadProgress.stage}`]}
+            </span>
+            <span className="font-mono-code shrink-0 tabular-nums text-[#8fc7d4]">{loadProgress.pct}%</span>
+          </div>
+          <div className="mt-1 h-1.5 w-full overflow-hidden bg-[#15201b]">
+            <div
+              className="h-full bg-gradient-to-r from-[#8f6c2e] via-[#c8a962] to-[#72d6e8] transition-[width] duration-150 ease-out"
+              style={{ width: `${Math.max(5, Math.min(100, loadProgress.pct))}%` }}
+            />
+          </div>
+        </div>
+      )}
 
       {/* Low Vitality / High Nav Mark Border Vignette (Zero backdrop-blur) */}
       {lowVitalityWarning && (
@@ -606,14 +826,26 @@ export function GameShell({ engineRef, isMobile: propIsMobile }: GameShellProps 
                 </span>
               </h1>
 
-              {/* 4 Icon-Only Menu Buttons with Floating Hover/Focus Tooltips */}
-              <div className="mt-7 flex items-center gap-3 sm:mt-9 sm:gap-4" data-testid="title-icon-actions">
+              {/* Icon-Only & Suspended-Battle Continue Menu Actions */}
+              <div className="mt-7 flex flex-wrap items-center gap-3 sm:mt-9 sm:gap-4" data-testid="title-icon-actions">
+                {suspendedBattle && (
+                  <button
+                    type="button"
+                    data-testid="title-continue-btn"
+                    onClick={handleContinueBattle}
+                    className="ui-jelly ui-bark-cut flex h-12 items-center gap-2 border border-[#e6c785] bg-gradient-to-r from-[#c8a962] to-[#dfba70] px-5 text-xs font-bold tracking-[0.12em] text-[#0d1210] uppercase shadow-[0_0_22px_rgba(230,199,133,0.4)] hover:from-[#e6c785] hover:to-[#f0d08a] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#e6c785]"
+                  >
+                    <Play className="h-4 w-4 fill-current" />
+                    <span>{t.resume}</span>
+                  </button>
+                )}
+
                 {/* 1. Crossed Twin Swords Start Button — ignites & tumbles off-screen on activation */}
                 <button
                   type="button"
                   data-start="true"
                   disabled={swordLaunching}
-                  aria-label={t.enterWilds}
+                  aria-label={suspendedBattle ? t.confirmRestartYes : t.enterWilds}
                   onClick={launchGameWithSwords}
                   className={`group ui-jelly relative flex h-13 w-13 items-center justify-center rounded-full border transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[#e6c785] sm:h-14 sm:w-14 ${
                     swordLaunching
@@ -673,7 +905,7 @@ export function GameShell({ engineRef, isMobile: propIsMobile }: GameShellProps 
                   </svg>
                   {!swordLaunching && (
                     <span className="font-serif-hud pointer-events-none absolute -bottom-8 left-1/2 -translate-x-1/2 whitespace-nowrap rounded bg-black/85 px-2.5 py-0.5 text-xs tracking-wide text-[#e6c785] opacity-0 transition-opacity duration-150 group-hover:opacity-100 group-focus-visible:opacity-100">
-                      {t.enterWilds}
+                      {suspendedBattle ? t.confirmRestartYes : t.enterWilds}
                     </span>
                   )}
                 </button>
@@ -819,67 +1051,26 @@ export function GameShell({ engineRef, isMobile: propIsMobile }: GameShellProps 
           input={inputRef.current}
           musicState={musicState}
           currentTrack={currentTrack}
-          miniPlayerExpanded={miniPlayerExpanded}
           utilityTopRight={UtilityTopRight}
-          onToggleMiniPlayer={() => {
-            soundRef.current?.unlock();
-            soundRef.current?.playUiClick();
-            setMiniPlayerExpanded((v) => !v);
-          }}
-          onSwitchBlade={() => controllerRef.current?.switchBlade()}
-          onSelectSign={(sign) => controllerRef.current?.selectSign(sign)}
-          onSelectAndCastSign={(sign) => {
-            controllerRef.current?.selectSign(sign);
-            inputRef.current?.triggerVirtualAction('cast_sign', true);
-            window.setTimeout(() => inputRef.current?.triggerVirtualAction('cast_sign', false), 55);
-          }}
-          onTriggerAbility={(ab) => controllerRef.current?.triggerAbility(ab)}
-          onLightAttack={() => {
-            inputRef.current?.triggerVirtualAction('attack_light', true);
-            window.setTimeout(() => inputRef.current?.triggerVirtualAction('attack_light', false), 55);
-          }}
-          onHeavyAttack={() => {
-            inputRef.current?.triggerVirtualAction('attack_heavy', true);
-            window.setTimeout(() => inputRef.current?.triggerVirtualAction('attack_heavy', false), 55);
-          }}
-          onDrinkSwallow={() => controllerRef.current?.drinkSwallow()}
-          onToggleAlchemy={() => {
-            soundRef.current?.playParchmentOpen();
-            setAlchemyOpen((v) => !v);
-          }}
-          onToggleBestiary={() => {
-            soundRef.current?.playParchmentOpen();
-            setBestiaryOpen((v) => !v);
-          }}
-          onCycleTod={() => controllerRef.current?.cycleTod()}
-          onPause={() => {
-            soundRef.current?.playUiClick();
-            controllerRef.current?.setMode('paused');
-          }}
-          onInteract={() => controllerRef.current?.triggerInteract()}
-          onMusicPrev={() => {
-            soundRef.current?.unlock();
-            soundRef.current?.playUiClick();
-            musicRef.current?.prev();
-          }}
-          onMusicToggle={() => {
-            soundRef.current?.unlock();
-            soundRef.current?.playUiClick();
-            musicRef.current?.togglePlay();
-          }}
-          onMusicNext={() => {
-            soundRef.current?.unlock();
-            soundRef.current?.playUiClick();
-            musicRef.current?.next();
-          }}
-          onWheelToggle={(opening) => {
-            soundRef.current?.unlock();
-            soundRef.current?.playWheelOpen(opening);
-          }}
-          onPlayClick={() => {
-            soundRef.current?.unlock();
-            soundRef.current?.playUiClick();
-          }}
+          onSwitchBlade={onSwitchBlade}
+          onSelectSign={onSelectSign}
+          onSelectAndCastSign={onSelectAndCastSign}
+          onTriggerAbility={onTriggerAbility}
+          onLightAttack={onLightAttack}
+          onHeavyAttack={onHeavyAttack}
+          onDrinkSwallow={onDrinkSwallow}
+          onToggleAlchemy={onToggleAlchemy}
+          onToggleBestiary={onToggleBestiary}
+          onToggleNotebook={onToggleNotebook}
+          onCycleTod={onCycleTod}
+          onPause={onPause}
+          onInteract={onInteract}
+          onResetCamera={onResetCamera}
+          onMusicPrev={onMusicPrev}
+          onMusicToggle={onMusicToggle}
+          onMusicNext={onMusicNext}
+          onWheelToggle={onWheelToggle}
+          onPlayClick={onPlayClick}
         />
       )}
 
@@ -961,7 +1152,29 @@ export function GameShell({ engineRef, isMobile: propIsMobile }: GameShellProps 
           loreNotes={hud.loreNotes}
           language={settings.language}
           t={t}
-          onClose={() => setBestiaryOpen(false)}
+          onClose={onCloseBestiary}
+        />
+      )}
+
+      {/* TALE NOTEBOOK MODAL (T — opens without pausing world) */}
+      {hud.mode === 'playing' && !hud.activeCutscene && (
+        <NotebookModal
+          open={hud.notebookOpen}
+          notebook={hud.notebook}
+          contractsBoard={hud.contractsBoard}
+          rightnessLabel={hud.rightnessLabel}
+          tradeMultiplier={hud.tradeMultiplier}
+          dayCounter={hud.dayCounter}
+          lang={settings.language}
+          t={t}
+          folkloreDeck={hud.folkloreDeck}
+          chronicle={hud.chronicle}
+          motivation={hud.motivation}
+          memoryPaid={hud.memoryPaid}
+          onChangeFolkloreDeck={onChangeFolkloreDeck}
+          onClose={onCloseNotebook}
+          onCheckEntry={onCheckNotebookEntry}
+          onAcceptContract={onAcceptNotebookContract}
         />
       )}
 
@@ -971,8 +1184,8 @@ export function GameShell({ engineRef, isMobile: propIsMobile }: GameShellProps 
           dialogue={hud.activeDialogue}
           t={t}
           inputMode={effectiveMobile && activeInputMode !== 'gamepad' ? 'touch' : activeInputMode}
-          onChoose={(idx) => controllerRef.current?.chooseDialogueOption(idx)}
-          onClose={() => controllerRef.current?.closeDialogue()}
+          onChoose={onChooseDialogueOption}
+          onClose={onCloseDialogue}
         />
       )}
 
@@ -1034,6 +1247,7 @@ export function GameShell({ engineRef, isMobile: propIsMobile }: GameShellProps 
                 type="button"
                 onClick={() => {
                   soundRef.current?.playUiClick();
+                  setSuspendedBattle(false);
                   controllerRef.current?.resetHero();
                   controllerRef.current?.setMode('playing');
                 }}
@@ -1043,10 +1257,46 @@ export function GameShell({ engineRef, isMobile: propIsMobile }: GameShellProps 
               </button>
               <button
                 type="button"
+                data-testid="pause-main-menu-btn"
                 onClick={handleBackToTitle}
                 className="ui-jelly border border-[#c8a962]/25 bg-transparent px-3 py-2 text-xs font-medium tracking-[0.08em] text-[#8ea092] uppercase hover:text-[#dce6df]"
               >
                 {t.mainMenu}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* DESTRUCTIVE NEW HUNT CONFIRMATION (ONLY IF SUSPENDED BATTLE EXISTS) */}
+      {confirmRestartOpen && hud.mode === 'title' && (
+        <div
+          data-testid="confirm-restart-modal"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-[#070b09]/80 p-3"
+        >
+          <div className="ui-world-surface ui-bark-cut w-full max-w-sm p-4 text-center">
+            <h3 className="font-display text-lg font-bold tracking-[0.06em] text-[#e6c785]">
+              {t.confirmRestartTitle}
+            </h3>
+            <p className="mt-2 text-xs leading-relaxed text-[#b8c4bc]">{t.confirmRestartBody}</p>
+            <div className="mt-4 grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  soundRef.current?.playUiClick();
+                  setConfirmRestartOpen(false);
+                }}
+                className="ui-jelly border border-[#c8a962]/30 px-3 py-2 text-xs font-medium tracking-[0.08em] text-[#dce6df] uppercase hover:border-[#e6c785]"
+              >
+                {t.confirmRestartCancel}
+              </button>
+              <button
+                type="button"
+                data-testid="confirm-restart-yes"
+                onClick={confirmRestartAndLaunch}
+                className="ui-jelly ui-bark-cut border border-[#e6c785] bg-gradient-to-r from-[#c8a962] to-[#dfba70] px-3 py-2 text-xs font-bold tracking-[0.08em] text-[#0d1210] uppercase hover:from-[#e6c785] hover:to-[#f0d08a]"
+              >
+                {t.confirmRestartYes}
               </button>
             </div>
           </div>

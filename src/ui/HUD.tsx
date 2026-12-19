@@ -1,11 +1,10 @@
-import type { ReactNode } from 'react';
+import { memo, type ReactNode } from 'react';
 import type { MusicCarouselState, MusicTrackMeta } from '../audio/musicCarousel';
 import type { AbilityId, SignId } from '../core/events';
 import type { TranslationMap } from '../core/i18n';
 import type { InputHub } from '../core/input';
 import type { GameSettings } from '../core/settings';
 import type { ActiveInputMode } from '../hooks/useInputMode';
-import { shouldRenderMobileHud, useMediaQuery } from '../hooks/useMediaQuery';
 import type { SceneSnapshot } from '../view/helloScene';
 import { DesktopHUD } from './DesktopHUD';
 import { MobileHUD } from './MobileHUD';
@@ -20,9 +19,7 @@ interface HUDProps {
   input: InputHub | null;
   musicState: MusicCarouselState;
   currentTrack: MusicTrackMeta;
-  miniPlayerExpanded: boolean;
   utilityTopRight: ReactNode;
-  onToggleMiniPlayer: () => void;
   onSwitchBlade: () => void;
   onSelectSign: (sign: SignId) => void;
   onSelectAndCastSign: (sign: SignId) => void;
@@ -32,9 +29,11 @@ interface HUDProps {
   onDrinkSwallow: () => void;
   onToggleAlchemy: () => void;
   onToggleBestiary: () => void;
+  onToggleNotebook: () => void;
   onCycleTod: () => void;
   onPause: () => void;
   onInteract: () => void;
+  onResetCamera: () => void;
   onMusicPrev: () => void;
   onMusicToggle: () => void;
   onMusicNext: () => void;
@@ -42,9 +41,9 @@ interface HUDProps {
   onPlayClick: () => void;
 }
 
-export function HUD({
-  isMobile: propIsMobile,
-  inputMode = propIsMobile ? 'touch' : 'desktop',
+export const HUD = memo(function HUD({
+  isMobile,
+  inputMode = isMobile ? 'touch' : 'desktop',
   hud,
   settings,
   t,
@@ -62,22 +61,17 @@ export function HUD({
   onDrinkSwallow,
   onToggleAlchemy,
   onToggleBestiary,
+  onToggleNotebook,
   onCycleTod,
   onPause,
   onInteract,
+  onResetCamera,
   onMusicPrev,
   onMusicToggle,
   onMusicNext,
   onWheelToggle,
   onPlayClick,
 }: HUDProps) {
-  const isMobileViewport = useMediaQuery('(max-width: 768px)');
-  const isMobile = shouldRenderMobileHud({
-    touchMode: settings.touchMode,
-    isMobileViewport,
-    activeInputMode: inputMode,
-  });
-
   return isMobile ? (
     <MobileHUD
       hud={hud}
@@ -87,8 +81,10 @@ export function HUD({
       onSelectAndCastSign={onSelectAndCastSign}
       onTriggerAbility={onTriggerAbility}
       onDrinkSwallow={onDrinkSwallow}
+      onToggleNotebook={onToggleNotebook}
       onPause={onPause}
       onInteract={onInteract}
+      onResetCamera={onResetCamera}
       onWheelToggle={onWheelToggle}
       onPlayClick={onPlayClick}
     />
@@ -109,12 +105,14 @@ export function HUD({
       onHeavyAttack={onHeavyAttack}
       onToggleAlchemy={onToggleAlchemy}
       onToggleBestiary={onToggleBestiary}
+      onToggleNotebook={onToggleNotebook}
       onCycleTod={onCycleTod}
       onPause={onPause}
       onInteract={onInteract}
+      onResetCamera={onResetCamera}
       onMusicPrev={onMusicPrev}
       onMusicToggle={onMusicToggle}
       onMusicNext={onMusicNext}
     />
   );
-}
+});

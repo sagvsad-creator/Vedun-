@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { memo, useState } from 'react';
 import { ChevronLeft, ChevronRight } from 'lucide-react';
 import { isRtlLanguage, type LanguageCode, type TranslationMap } from '../core/i18n';
 import { getLocalizedBestiaryEntry } from '../core/narrativeI18n';
@@ -20,7 +20,7 @@ interface BestiaryModalProps {
   onClose: () => void;
 }
 
-export function BestiaryModal({
+export const BestiaryModal = memo(function BestiaryModal({
   bestiary,
   loreNotes = [],
   language,
@@ -238,4 +238,4 @@ export function BestiaryModal({
       </div>
     </div>
   );
-}
+});

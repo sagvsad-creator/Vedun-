@@ -50,7 +50,9 @@ const REBINDABLE_ACTIONS: BindableAction[] = [
   'sense',
   'switch_blade',
   'alchemy',
+  'notebook',
   'cycle_tod',
+  'camera_reset',
   'pause',
 ];
 
